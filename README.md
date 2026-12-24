@@ -6,7 +6,7 @@
 
 **Enter a URL. WIKI crawls the site, tests its forms and parameters, and explains how to fix what it finds.**
 
-[![Live demo](https://img.shields.io/badge/live_demo-wikiscan.dev-4ade80?style=flat-square)](https://www.wikiscan.dev)
+[![Live demo](https://img.shields.io/badge/live_demo-open-4ade80?style=flat-square)](https://wiki-scanner-07c94b203146.herokuapp.com)
 [![Node](https://img.shields.io/badge/node-%E2%89%A5_20-4ade80?style=flat-square&logo=nodedotjs&logoColor=white)](package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-3178c6?style=flat-square&logo=typescript&logoColor=white)](server)
 [![React](https://img.shields.io/badge/React_18-20232a?style=flat-square&logo=react)](client)
