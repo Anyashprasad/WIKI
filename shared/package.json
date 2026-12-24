@@ -1,11 +1,9 @@
 {
-    "name": "@shared/schema",
-    "version": "1.0.0",
-    "type": "module",
-    "main": "index.ts",
-    "dependencies": {
-        "drizzle-orm": "^0.39.1",
-        "drizzle-zod": "^0.7.0",
-        "zod": "^3.24.2"
-    }
+  "name": "@shared/schema",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "index.ts",
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
 }

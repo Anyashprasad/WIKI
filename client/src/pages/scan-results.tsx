@@ -1,8 +1,8 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import { useParams, useLocation } from "wouter";
-import { io, Socket } from "socket.io-client";
+import { io } from "socket.io-client";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { ArrowLeft, Download, FileText, Shield, Wrench, Database, Code, ShieldAlert, Bug, Zap } from "lucide-react";
+import { ArrowLeft, Download, FileText, Shield, Database, Code, ShieldAlert, Bug } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -23,8 +23,6 @@ const categoryIcons = {
   "SQL Injection": Database,
   "XSS": Code,
   "CSRF": ShieldAlert,
-  "API Issues": Bug,
-  "Load Testing": Zap,
 };
 
 interface ScanProgress {
@@ -47,29 +45,13 @@ interface ScanProgress {
  * Connects to a WebSocket server to receive live updates.
  */
 export default function ScanResults() {
-  const { id } = useParams();
+  const { id } = useParams<{ id: string }>();
   const [, setLocation] = useLocation();
   const { toast } = useToast();
-
-  // Ensure id is always a string
-  if (!id) {
-    return (
-      <div className="min-h-screen bg-black text-white flex items-center justify-center">
-        <div className="text-center">
-          <h1 className="text-2xl font-bold mb-4">Invalid Scan ID</h1>
-          <Button onClick={() => setLocation("/")} data-testid="button-back-home">
-            Back to Home
-          </Button>
-        </div>
-      </div>
-    );
-  }
 
   const { data: initialScan, isLoading } = useQuery<Scan>({
     queryKey: ['/api/scans', id],
   });
-
-  console.log("[DEBUG] ScanResults mount: id =", id, "initialScan =", initialScan, "isLoading =", isLoading);
 
   const [progress, setProgress] = useState<ScanProgress>({
     pagesScanned: 0,
@@ -79,7 +61,6 @@ export default function ScanResults() {
     stage: "initializing",
     logs: []
   });
-  const socketRef = useRef<Socket | null>(null);
 
   // WebSocket connection for real-time updates
   useEffect(() => {
@@ -94,12 +75,10 @@ export default function ScanResults() {
     });
 
     socket.on('connect', () => {
-      console.log('Socket.IO connected to backend');
       socket.emit('join-scan', id);
     });
 
     socket.on('scan-progress', (data: ScanProgress) => {
-      console.log('Received scan progress:', data);
       setProgress(prev => ({
         ...prev,
         ...data,
@@ -119,10 +98,6 @@ export default function ScanResults() {
         description: error.message || "An error occurred during scanning",
         variant: "destructive",
       });
-    });
-
-    socket.on('disconnect', () => {
-      console.log('Socket.IO disconnected');
     });
 
     socket.on('connect_error', (error) => {
@@ -154,17 +129,14 @@ export default function ScanResults() {
     },
     onSuccess: ({ format, data, isBinary }) => {
       let blob;
-      let mimeType;
 
       if (isBinary) {
         blob = data;
-        mimeType = format === 'excel' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/pdf';
       } else {
         // JSON format
         blob = new Blob([JSON.stringify(data, null, 2)], {
           type: 'application/json'
         });
-        mimeType = 'application/json';
       }
 
       const url = URL.createObjectURL(blob);
@@ -405,7 +377,7 @@ export default function ScanResults() {
                     <div className="text-center py-8">
                       <Shield className="h-16 w-16 text-green-400 mx-auto mb-4" />
                       <h3 className="text-xl font-semibold text-white mb-2">No Vulnerabilities Found</h3>
-                      <p className="text-gray-400">This website appears to be secure. Great job!</p>
+                      <p className="text-gray-400">The automated checks found nothing. That does not prove the site is secure.</p>
                     </div>
                   ) : (
                     vulnerabilities.map((vulnerability) => {
@@ -467,7 +439,7 @@ export default function ScanResults() {
                 <ShieldAlert className="h-16 w-16 text-red-500 mx-auto mb-4" />
                 <h3 className="text-xl font-semibold text-white mb-2">Scan Failed</h3>
                 <p className="text-red-200">
-                  An error occurred while scanning the target. Please check the URL and try again.
+                  {currentStage || "An error occurred while scanning the target. Please check the URL and try again."}
                 </p>
                 <Button
                   onClick={() => setLocation("/")}

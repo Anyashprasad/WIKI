@@ -1,116 +1,35 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
-import { storage } from "./storage";
-import { insertScanSchema, insertChatMessageSchema, type Vulnerability } from "../shared";
-import { z } from "zod";
-import * as fs from "fs";
-import * as path from "path";
 import ExcelJS from "exceljs";
 import PDFDocument from "pdfkit";
+import { insertScanSchema, type Scan } from "../shared";
+import { remediationFor } from "./remediation";
+import { storage } from "./storage";
 import { VulnerabilityScanner } from "./vulnerability-scanner";
-import { WebSocketServer } from "./websocket-server";
+import type { WebSocketServer } from "./websocket-server";
 
-// Real vulnerability scanning function with WebSocket support
-/**
- * Performs a comprehensive vulnerability scan on a target URL.
- * This function orchestrates the scanning process, including crawling and vulnerability detection.
- * 
- * @param url - The target URL to scan.
- * @param scanId - The unique ID of the scan session.
- * @param wsServer - Optional WebSocket server instance for real-time updates.
- * @returns A promise that resolves to the scan results including vulnerabilities and stats.
- */
-async function performVulnerabilityScan(url: string, scanId: string, wsServer?: WebSocketServer): Promise<{
-  vulnerabilities: Vulnerability[];
-  pagesScanned: number;
-  crawlStats: object;
-}> {
+/** Runs a scan in the background; the outcome lands in storage and on the scan's socket room. */
+async function runScan(scan: Scan) {
+  const wsServer = (global as any).wsServer as WebSocketServer | undefined;
   try {
-    console.log(`Starting comprehensive vulnerability scan for: ${url}`);
+    await storage.updateScan(scan.id, { status: "scanning" });
+    wsServer?.startScan(scan.id);
 
-    if (wsServer) {
-      wsServer.startScan(scanId, url, 0);
-    }
+    const result = await new VulnerabilityScanner(scan.url, scan.id, wsServer).scan();
 
-    const scanner = new VulnerabilityScanner(url, scanId, wsServer);
-    const result = await scanner.scan();
-
-    console.log(`Scan completed in ${result.scanTime}ms`);
-    console.log(`Pages scanned: ${result.pagesScanned}`);
-    console.log(`Forms found: ${result.formsFound}`);
-    console.log(`Endpoints tested: ${result.endpointsTested}`);
-    console.log(`Vulnerabilities found: ${result.vulnerabilities.length}`);
-
-    return {
-      vulnerabilities: result.vulnerabilities,
-      pagesScanned: result.pagesScanned,
-      crawlStats: result.crawlStats || {}
-    };
+    await storage.updateScan(scan.id, { ...result, status: "completed", completedAt: new Date() });
+    wsServer?.completeScan(scan.id, result);
   } catch (error) {
-    console.error('Vulnerability scan failed:', error);
-
-    if (wsServer) {
-      wsServer.errorScan(scanId, `Scan failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-
-    // Return a default vulnerability indicating the scan failed
-    return {
-      vulnerabilities: [{
-        id: "scan-error",
-        name: "Scan Error",
-        severity: "Low",
-        description: `Unable to scan the target website: ${error instanceof Error ? error.message : String(error)}. This could be due to network issues, the website being down, or the website blocking automated scanning.`,
-        location: url,
-        impact: "No vulnerabilities could be detected due to scan failure. Manual testing may be required.",
-        category: "Information Disclosure"
-      }],
-      pagesScanned: 0,
-      crawlStats: {}
-    };
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`Scan of ${scan.url} failed: ${message}`);
+    await storage.updateScan(scan.id, { status: "failed", completedAt: new Date() });
+    wsServer?.errorScan(scan.id, message);
   }
-}
-
-// Mock Ollama API call with professional fallback
-/**
- * Mock function to simulate AI-powered security advice.
- * In a production environment, this would connect to an LLM API (e.g., OpenAI, Anthropic).
- * Currently returns static, professional advice to ensure reliability for the portfolio showcase.
- * 
- * @param prompt - The prompt containing the vulnerability details.
- * @returns A promise that resolves to the generated advice string.
- */
-async function callOllama(prompt: string): Promise<string> {
-  // Since we don't have the compute resources for a real LLM, we'll return professional static responses
-  // based on the prompt context. This ensures the portfolio project looks polished.
-
-  if (prompt.includes("fix for this")) {
-    return `Here is a recommended fix for this vulnerability:
-
-1. **Input Validation**: Ensure all user inputs are strictly validated against a whitelist of allowed characters.
-2. **Output Encoding**: Encode all data before rendering it to the browser to prevent XSS.
-3. **Prepared Statements**: Use parameterized queries for all database interactions to prevent SQL Injection.
-4. **Security Headers**: Implement Content Security Policy (CSP) and other security headers.
-
-Example Code (Generic):
-\`\`\`javascript
-// Input Validation
-if (!/^[a-zA-Z0-9]+$/.test(input)) {
-  throw new Error("Invalid input");
-}
-
-// Output Encoding
-const safeOutput = escapeHtml(userInput);
-\`\`\`
-
-*Note: This is a generated recommendation. Please review carefully before applying to production.*`;
-  }
-
-  return "I am an AI security assistant. I can help you understand vulnerabilities and recommend best practices for securing your application. How can I assist you today?";
 }
 
 /**
  * Registers all API routes for the application.
- * Handles scan creation, retrieval, export, and chat functionality.
+ * Handles scan creation, retrieval, export, and remediation advice.
  * 
  * @param app - The Express application instance.
  * @returns A promise that resolves to the HTTP server instance.
@@ -122,34 +41,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const validatedData = insertScanSchema.parse(req.body);
       const scan = await storage.createScan(validatedData);
 
-      // Start vulnerability scan in background
-      setTimeout(async () => {
-        try {
-          await storage.updateScan(scan.id, { status: "scanning" });
-          const wsServer = (global as any).wsServer;
-          const scanResult = await performVulnerabilityScan(scan.url, scan.id, wsServer);
-          await storage.updateScan(scan.id, {
-            status: "completed",
-            vulnerabilities: scanResult.vulnerabilities,
-            pagesScanned: scanResult.pagesScanned,
-            crawlStats: scanResult.crawlStats,
-            completedAt: new Date()
-          });
-
-          if (wsServer) {
-            wsServer.completeScan(scan.id, {
-              pagesScanned: scanResult.pagesScanned,
-              vulnerabilities: scanResult.vulnerabilities,
-              formsFound: (scanResult as any).formsFound || 0, // Ensure these properties exist or are passed
-              endpointsTested: (scanResult as any).endpointsTested || 0
-            });
-          }
-        } catch (error) {
-          console.error("Scan error:", error);
-          await storage.updateScan(scan.id, { status: "failed" });
-        }
-      }, 100);
-
+      void runScan(scan);
       res.json(scan);
     } catch (error) {
       res.status(400).json({ message: "Invalid scan data", error });
@@ -166,7 +58,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get all scans
-  app.get("/api/scans", async (req, res) => {
+  app.get("/api/scans", async (_req, res) => {
     const scans = await storage.getScans();
     res.json(scans);
   });
@@ -199,10 +91,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
         doc.pipe(res);
 
-        // Header with "Logo"
-        // Drawing the WIKI logo text manually to look like the SVG
-        // Header with "Logo"
-        // Drawing the WIKI logo text manually to look like the SVG
         doc.fontSize(60)
           .font('Helvetica-Bold')
           .fillColor('#10b981') // Green color for the logo
@@ -234,12 +122,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         doc.moveDown(2);
 
         // Summary
-        const vulnerabilities = Array.isArray(scan.vulnerabilities) ? scan.vulnerabilities : [];
+        const vulnerabilities = scan.vulnerabilities;
         const severityCounts = {
-          Critical: vulnerabilities.filter((v: any) => v.severity === 'Critical').length,
-          High: vulnerabilities.filter((v: any) => v.severity === 'High').length,
-          Medium: vulnerabilities.filter((v: any) => v.severity === 'Medium').length,
-          Low: vulnerabilities.filter((v: any) => v.severity === 'Low').length
+          Critical: vulnerabilities.filter((v) => v.severity === 'Critical').length,
+          High: vulnerabilities.filter((v) => v.severity === 'High').length,
+          Medium: vulnerabilities.filter((v) => v.severity === 'Medium').length,
+          Low: vulnerabilities.filter((v) => v.severity === 'Low').length
         };
 
         doc.fontSize(12)
@@ -262,7 +150,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             .text('Detected Vulnerabilities', { underline: true });
           doc.moveDown();
 
-          vulnerabilities.forEach((vuln: any, index: number) => {
+          vulnerabilities.forEach((vuln, index) => {
             // Check if we need a new page
             if (doc.y > 700) {
               doc.addPage();
@@ -324,10 +212,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         } else {
           doc.fontSize(10)
             .fillColor('#16a34a')
-            .text('No vulnerabilities detected. The target appears to be secure.');
+            .text('No vulnerabilities detected. This does not prove the target is secure.');
         }
 
-        // Footer
+        // Footer: sits inside the bottom margin, which would otherwise start a new page
+        doc.page.margins.bottom = 0;
         doc.fontSize(8)
           .fillColor('#999999')
           .text(
@@ -356,8 +245,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           { header: 'Impact', key: 'impact', width: 40 }
         ];
 
-        const vulnerabilities = Array.isArray(scan.vulnerabilities) ? scan.vulnerabilities : [];
-        vulnerabilities.forEach((vuln: any) => {
+        const vulnerabilities = scan.vulnerabilities;
+        vulnerabilities.forEach((vuln) => {
           worksheet.addRow(vuln);
         });
 
@@ -376,34 +265,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Security chat endpoint
-  app.post("/api/chat", async (req, res) => {
-    try {
-      const validatedData = insertChatMessageSchema.parse(req.body);
-      const chatMessage = await storage.createChatMessage(validatedData);
-
-      // Generate response using Ollama
-      const securityPrompt = `You are a cybersecurity expert. Answer the following security question with practical, actionable advice: ${validatedData.message}`;
-      const response = await callOllama(securityPrompt);
-
-      const updatedMessage = await storage.updateChatMessage(chatMessage.id, { response });
-      res.json(updatedMessage);
-    } catch (error) {
-      res.status(400).json({ message: "Invalid chat message", error });
-    }
-  });
-
-  // Generate vulnerability fix
-  app.post("/api/vulnerabilities/:id/fix", async (req, res) => {
+  // Remediation advice for a finding
+  app.post("/api/vulnerabilities/:id/fix", (req, res) => {
     const { vulnerability } = req.body;
     if (!vulnerability) {
       return res.status(400).json({ message: "Vulnerability data required" });
     }
-
-    const fixPrompt = `Generate a detailed fix for this ${vulnerability.category} vulnerability: ${vulnerability.description}. Provide specific code examples and best practices.`;
-    const fix = await callOllama(fixPrompt);
-
-    res.json({ fix });
+    res.json({ fix: remediationFor(vulnerability.category) });
   });
 
   const httpServer = createServer(app);

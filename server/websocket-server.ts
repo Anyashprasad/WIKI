@@ -1,6 +1,7 @@
 import { Server as SocketIOServer, Socket } from 'socket.io';
-import { createServer } from 'http';
-import { WorkerPool } from './worker-pool';
+import type { Server } from 'http';
+import { ALLOWED_ORIGINS } from './allowed-origins';
+import type { ScanResult } from './vulnerability-scanner';
 
 export interface ScanProgress {
   scanId: string;
@@ -20,29 +21,17 @@ export interface ScanProgress {
 export class WebSocketServer {
   private io: SocketIOServer;
   private scanProgress: Map<string, ScanProgress> = new Map();
-  private workerPool: WorkerPool | null = null;
 
-  constructor(server: any) {
+  constructor(server: Server) {
     this.io = new SocketIOServer(server, {
       cors: {
-        origin: [
-          "https://www.wikiscan.dev",
-          "https://wikiscan.dev",
-          "https://wiki-client-i978dzgi8-23051977-8870s-projects.vercel.app",
-          "http://localhost:5173",
-          "http://localhost:3000"
-        ],
+        origin: ALLOWED_ORIGINS,
         methods: ["GET", "POST"],
         credentials: true
       }
     });
 
     this.setupEventHandlers();
-  }
-
-  setWorkerPool(workerPool: WorkerPool): void {
-    this.workerPool = workerPool;
-    this.setupWorkerPoolListeners();
   }
 
   private setupEventHandlers(): void {
@@ -74,38 +63,18 @@ export class WebSocketServer {
     });
   }
 
-  private setupWorkerPoolListeners(): void {
-    if (!this.workerPool) return;
-
-    this.workerPool.on('result', (result) => {
-      // Update progress based on worker results
-      // This will be called when individual page scans complete
-    });
-
-    this.workerPool.on('error', (error) => {
-      console.error('Worker pool error:', error);
-      // Broadcast error to all connected clients
-      this.io.emit('scan-error', {
-        message: 'Worker pool encountered an error',
-        details: error
-      });
-    });
-  }
-
-  startScan(scanId: string, targetUrl: string, totalPages: number): void {
-    const startTime = Date.now();
-
+  startScan(scanId: string): void {
     const initialProgress: ScanProgress = {
       scanId,
       status: 'crawling',
       progress: 0,
       pagesScanned: 0,
-      totalPages,
+      totalPages: 0,
       vulnerabilitiesFound: 0,
       formsFound: 0,
       endpointsTested: 0,
-      estimatedTimeRemaining: this.calculateEstimatedTime(0, totalPages, startTime),
-      startTime,
+      estimatedTimeRemaining: 0,
+      startTime: Date.now(),
       currentStage: 'Crawling website...'
     };
 
@@ -121,45 +90,41 @@ export class WebSocketServer {
     progress.totalPages = Math.max(progress.totalPages, pagesFound);
     progress.progress = Math.round((pagesFound / Math.max(progress.totalPages, 1)) * 30); // Crawling is 30% of total progress
     progress.currentStage = `Found ${pagesFound} pages to scan...`;
-    progress.estimatedTimeRemaining = this.calculateEstimatedTime(progress.progress, progress.totalPages, progress.startTime);
+    progress.estimatedTimeRemaining = this.calculateEstimatedTime(progress.progress, progress.startTime);
 
     this.scanProgress.set(scanId, progress);
     this.broadcastProgress(scanId, progress);
   }
 
-  updateScanningProgress(scanId: string, pagesScanned: number, vulnerabilitiesFound: number, formsFound: number, endpointsTested: number, vulnerabilities?: any[]): void {
+  updateScanningProgress(scanId: string, pagesScanned: number, vulnerabilitiesFound: number, formsFound: number, endpointsTested: number): void {
     const progress = this.scanProgress.get(scanId);
     if (!progress) return;
 
     progress.pagesScanned = pagesScanned;
     progress.vulnerabilitiesFound = vulnerabilitiesFound;
     progress.formsFound = formsFound;
-    progress.formsFound = formsFound;
     progress.endpointsTested = endpointsTested;
-    if (vulnerabilities) {
-      progress.vulnerabilities = vulnerabilities;
-    }
 
     // Scanning is 70% of total progress
     const scanningProgress = (pagesScanned / Math.max(progress.totalPages, 1)) * 70;
     progress.progress = Math.round(30 + scanningProgress); // 30% from crawling + scanning progress
     progress.currentStage = `Scanning page ${pagesScanned} of ${progress.totalPages}...`;
-    progress.estimatedTimeRemaining = this.calculateEstimatedTime(progress.progress, progress.totalPages, progress.startTime);
-    progress.status = pagesScanned >= progress.totalPages ? 'completed' : 'scanning';
+    progress.estimatedTimeRemaining = this.calculateEstimatedTime(progress.progress, progress.startTime);
+    progress.status = 'scanning'; // completeScan() sends 'completed' together with the findings
 
     this.scanProgress.set(scanId, progress);
     this.broadcastProgress(scanId, progress);
   }
 
-  completeScan(scanId: string, finalStats: any): void {
+  completeScan(scanId: string, result: ScanResult): void {
     const progress = this.scanProgress.get(scanId);
     if (!progress) return;
 
-    progress.pagesScanned = finalStats.pagesScanned || progress.pagesScanned;
-    progress.vulnerabilitiesFound = finalStats.vulnerabilities?.length || 0;
-    progress.formsFound = finalStats.formsFound || 0;
-    progress.endpointsTested = finalStats.endpointsTested || 0;
-    progress.vulnerabilities = finalStats.vulnerabilities || [];
+    progress.pagesScanned = result.pagesScanned;
+    progress.vulnerabilitiesFound = result.vulnerabilities.length;
+    progress.formsFound = result.formsFound;
+    progress.endpointsTested = result.endpointsTested;
+    progress.vulnerabilities = result.vulnerabilities;
     progress.progress = 100;
     progress.estimatedTimeRemaining = 0;
     progress.status = 'completed';
@@ -187,7 +152,7 @@ export class WebSocketServer {
     });
   }
 
-  private calculateEstimatedTime(currentProgress: number, totalPages: number, startTime: number): number {
+  private calculateEstimatedTime(currentProgress: number, startTime: number): number {
     if (currentProgress <= 0) return 0;
 
     const elapsed = Date.now() - startTime;
@@ -199,13 +164,5 @@ export class WebSocketServer {
 
   private broadcastProgress(scanId: string, progress: ScanProgress): void {
     this.io.to(`scan-${scanId}`).emit('scan-progress', progress);
-  }
-
-  getScanProgress(scanId: string): ScanProgress | undefined {
-    return this.scanProgress.get(scanId);
-  }
-
-  cleanup(scanId: string): void {
-    this.scanProgress.delete(scanId);
   }
 }

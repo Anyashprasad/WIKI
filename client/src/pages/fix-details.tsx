@@ -22,9 +22,8 @@ export default function FixDetails() {
   const { toast } = useToast();
   const [copySuccess, setCopySuccess] = useState(false);
   const [vulnerability, setVulnerability] = useState<Vulnerability | null>(null);
+  const [notFound, setNotFound] = useState(false);
 
-  // Get vulnerability from scan data (you'll need the scan ID from the vulnerability)
-  // For now, we'll use a fallback approach to find the vulnerability
   useEffect(() => {
     const fetchVulnerabilityData = async () => {
       if (!id) return;
@@ -40,11 +39,13 @@ export default function FixDetails() {
           const foundVuln = vulnerabilities.find(v => v.id === id);
           if (foundVuln) {
             setVulnerability(foundVuln);
-            break;
+            return;
           }
         }
+        setNotFound(true);
       } catch (error) {
         console.error("Error fetching vulnerability:", error);
+        setNotFound(true);
       }
     };
 
@@ -85,12 +86,11 @@ export default function FixDetails() {
     }
   };
 
-  // Handle case where id is undefined or vulnerability not found
-  if (!id) {
+  if (!id || notFound) {
     return (
       <div className="min-h-screen bg-black text-white flex items-center justify-center">
         <div className="text-center">
-          <h1 className="text-2xl font-bold mb-4">Invalid Vulnerability ID</h1>
+          <h1 className="text-2xl font-bold mb-4">Vulnerability Not Found</h1>
           <Button onClick={() => setLocation("/")} className="bg-green-400 text-black">
             Back to Home
           </Button>
@@ -127,7 +127,7 @@ export default function FixDetails() {
             </Button>
             <div className="flex items-center space-x-3">
               <img
-                src="/logo.png"
+                src="/logo.svg"
                 alt="WIKI Security Scanner"
                 className="h-8 w-auto"
                 onError={(e) => {
@@ -230,7 +230,7 @@ export default function FixDetails() {
                       variant="outline"
                       size="sm"
                       onClick={() => handleCopy(generateFixMutation.data.fix)}
-                      className="text-gray-400 border-gray-600 hover:bg-gray-800"
+                      className="bg-transparent text-gray-300 border-gray-600 hover:bg-gray-800 hover:text-white"
                     >
                       <Copy className="h-4 w-4 mr-2" />
                       {copySuccess ? 'Copied!' : 'Copy Fix'}

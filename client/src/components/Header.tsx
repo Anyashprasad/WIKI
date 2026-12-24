@@ -9,9 +9,6 @@ export default function Header() {
 
     const isActive = (path: string) => location === path;
 
-    // Mobile menu often needs to close on click, but SheetPrimitive handles some of that. 
-    // For now, standard implementation.
-
     return (
         <header className="relative z-10 px-6 py-8 border-b border-gray-800 bg-black/50 backdrop-blur-sm">
             <div className="max-w-6xl mx-auto flex items-center justify-between">
@@ -24,12 +21,8 @@ export default function Header() {
 
                 {/* Desktop Nav */}
                 <nav className="hidden md:flex items-center space-x-8">
-                    <Link href="/">
-                        <a className={`transition-colors cursor-pointer ${isActive("/") ? "text-green-400" : "text-white hover:text-green-400"}`}>Scanner</a>
-                    </Link>
-                    <Link href="/about">
-                        <a className={`transition-colors cursor-pointer ${isActive("/about") ? "text-green-400" : "text-white hover:text-green-400"}`}>About Me</a>
-                    </Link>
+                    <Link href="/" className={`transition-colors cursor-pointer ${isActive("/") ? "text-green-400" : "text-white hover:text-green-400"}`}>Scanner</Link>
+                    <Link href="/about" className={`transition-colors cursor-pointer ${isActive("/about") ? "text-green-400" : "text-white hover:text-green-400"}`}>About Me</Link>
                 </nav>
 
                 {/* Mobile Nav */}
@@ -43,12 +36,8 @@ export default function Header() {
                         </SheetTrigger>
                         <SheetContent side="right" className="bg-gray-900 border-gray-800 w-[240px] sm:w-[300px]">
                             <nav className="flex flex-col space-y-6 mt-8">
-                                <Link href="/">
-                                    <a className={`text-xl font-medium transition-colors ${isActive("/") ? "text-green-400" : "text-white hover:text-green-400"}`}>Scanner</a>
-                                </Link>
-                                <Link href="/about">
-                                    <a className={`text-xl font-medium transition-colors ${isActive("/about") ? "text-green-400" : "text-white hover:text-green-400"}`}>About Me</a>
-                                </Link>
+                                <Link href="/" className={`text-xl font-medium transition-colors ${isActive("/") ? "text-green-400" : "text-white hover:text-green-400"}`}>Scanner</Link>
+                                <Link href="/about" className={`text-xl font-medium transition-colors ${isActive("/about") ? "text-green-400" : "text-white hover:text-green-400"}`}>About Me</Link>
                             </nav>
                         </SheetContent>
                     </Sheet>

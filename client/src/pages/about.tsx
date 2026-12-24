@@ -4,11 +4,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import Footer from "@/components/Footer";
 import Header from "@/components/Header";
-import { useLocation } from "wouter";
 
 export default function About() {
-    const [, setLocation] = useLocation();
-
     const containerVariants = {
         hidden: { opacity: 0 },
         visible: {
@@ -33,7 +30,6 @@ export default function About() {
 
     return (
         <div className="min-h-screen bg-black text-white relative overflow-x-hidden">
-            {/* Header */}
             {/* Header */}
             <Header />
 

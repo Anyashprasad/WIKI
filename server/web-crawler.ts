@@ -1,272 +1,98 @@
-import axios from 'axios';
-import * as cheerio from 'cheerio';
-import { URL } from 'url';
+import axios from "axios";
+import * as cheerio from "cheerio";
+import { guardedLookup, isInScope, requestOptions } from "./target-policy.js";
 
 export interface CrawledPage {
   url: string;
-  title: string;
-  links: string[];
-  forms: any[];
   depth: number;
+  links: string[];
+  formCount: number;
 }
 
-export interface CrawlOptions {
-  maxDepth?: number;
-  maxPages?: number;
-  sameDomainOnly?: boolean;
-  includePatterns?: string[];
-  excludePatterns?: string[];
-  relevantKeywords?: string[];
-}
+// Following these could log the scanner out or change data on the target.
+const UNSAFE_PATH = /log[-_]?out|sign[-_]?out|unsubscribe|delete|remove|destroy/i;
+const STATIC_FILE = /\.(css|m?js|json|xml|txt|jpe?g|png|gif|webp|svg|ico|pdf|zip|gz|woff2?|mp[34])$/i;
 
+/** Breadth-first crawler that never leaves the target host and its subdomains. */
 export class SmartWebCrawler {
-  private visitedUrls: Set<string> = new Set();
-  private crawledPages: CrawledPage[] = [];
-  private baseDomain: string = '';
-  private options: Required<CrawlOptions>;
+  private pages: CrawledPage[] = [];
+  private seen = new Set<string>();
+  private target = "";
 
-  private defaultOptions: Required<CrawlOptions> = {
-    maxDepth: 3,
-    maxPages: 20,
-    sameDomainOnly: false, // Changed to false to allow external crawling
-    includePatterns: [
-      'dashboard', 'admin', 'settings', 'profile', 'account',
-      'home', 'index', 'main', 'login', 'register',
-      'users', 'products', 'services', 'pages',
-      'api', 'v1', 'v2', 'endpoints'
-    ],
-    excludePatterns: [
-      'logout', 'signout', 'unsubscribe',
-      'delete', 'remove', 'destroy',
-      'cdn', 'static', 'assets', 'images',
-      'css', 'js', 'jpg', 'png', 'gif', 'pdf', 'zip',
-      'facebook.com', 'twitter.com', 'linkedin.com',
-      'google.com', 'youtube.com', 'instagram.com'
-    ],
-    relevantKeywords: [
-      'dashboard', 'admin', 'settings', 'profile', 'account',
-      'user', 'login', 'register', 'home', 'main',
-      'product', 'service', 'page', 'content'
-    ]
-  };
+  constructor(private options: { maxDepth: number; maxPages: number }) {}
 
-  constructor(options: CrawlOptions = {}) {
-    this.options = { ...this.defaultOptions, ...options };
-  }
-
+  /** Rejects when the start page itself cannot be fetched; broken inner links are skipped. */
   async crawl(startUrl: string): Promise<CrawledPage[]> {
-    console.log(`🕷️  Starting smart crawl from: ${startUrl}`);
+    const start = new URL(startUrl);
+    start.hash = "";
+    this.target = start.hostname;
+    await guardedLookup(this.target); // sockets skip DNS for literal IPs, so check up front
 
-    try {
-      const url = new URL(startUrl);
-      this.baseDomain = url.hostname;
+    const { maxDepth, maxPages } = this.options;
+    const queue = [{ url: start.href, depth: 0 }];
+    this.seen.add(start.href);
 
-      await this.crawlPage(startUrl, 0);
+    // The request budget stops a site full of dead links from stalling the crawl.
+    for (let requests = 0; queue.length && this.pages.length < maxPages && requests < maxPages * 3; requests++) {
+      const { url, depth } = queue.shift()!;
+      let page: CrawledPage;
+      try {
+        page = await this.fetchPage(url, depth);
+      } catch (error: any) {
+        if (depth === 0) throw error;
+        console.warn(`Skipping ${url}: ${error.message}`);
+        continue;
+      }
 
-      console.log(`✅ Crawl completed! Found ${this.crawledPages.length} relevant pages`);
-      return this.crawledPages;
+      if (this.pages.some((p) => p.url === page.url)) continue; // redirected to a known page
+      this.pages.push(page);
 
-    } catch (error) {
-      console.error('❌ Crawl error:', error);
-      return this.crawledPages;
+      if (depth === maxDepth) continue;
+      for (const link of page.links) {
+        if (this.seen.has(link)) continue;
+        this.seen.add(link);
+        queue.push({ url: link, depth: depth + 1 });
+      }
     }
+
+    return this.pages;
   }
 
-  private async crawlPage(url: string, depth: number): Promise<void> {
-    // Check limits
-    if (depth > this.options.maxDepth) return;
-    if (this.visitedUrls.has(url)) return;
-    if (this.crawledPages.length >= this.options.maxPages) return;
-
-    // Check if URL should be excluded
-    if (!this.shouldCrawlUrl(url)) return;
-
-    this.visitedUrls.add(url);
-    console.log(`🕸️  Crawling: ${url} (depth: ${depth})`);
-
-    try {
-      const response = await axios.get(url, {
-        timeout: 10000,
-        headers: {
-          'User-Agent': 'SecureScan-Crawler/1.0 (Security Scanner)'
-        }
-      });
-
-      const $ = cheerio.load(response.data);
-
-      // Extract page info
-      const title = $('title').text().trim() || 'No Title';
-      const links = this.extractLinks($, url);
-      const forms = this.extractForms($, url);
-
-      const page: CrawledPage = {
-        url,
-        title,
-        links,
-        forms,
-        depth
-      };
-
-      this.crawledPages.push(page);
-
-      // Crawl discovered links (breadth-first)
-      for (const link of links) {
-        if (this.crawledPages.length < this.options.maxPages && !this.visitedUrls.has(link)) {
-          await this.crawlPage(link, depth + 1);
-        }
-      }
-
-    } catch (error: any) {
-      console.error(`❌ Error crawling ${url}:`, error.message);
-    }
-  }
-
-  private shouldCrawlUrl(url: string): boolean {
-    try {
-      const urlObj = new URL(url);
-
-      // Subdomain check: Allow if it's the same domain or a subdomain
-      // e.g. if base is 'vulnweb.com', allow 'testphp.vulnweb.com'
-      // if base is 'testphp.vulnweb.com', allow 'vulnweb.com' (maybe?) 
-      // Let's stick to: allow if hostname ends with baseDomain (or baseDomain ends with hostname if we started at a subdomain)
-
-      // Better approach:
-      // If we started at 'testphp.vulnweb.com', baseDomain is 'testphp.vulnweb.com'.
-      // We want to allow 'vulnweb.com' and 'api.vulnweb.com'? 
-      // Usually we want to stay within the scope.
-      // If user gives 'vulnweb.com', we want 'testphp.vulnweb.com'.
-      // If user gives 'testphp.vulnweb.com', we probably only want that subdomain.
-
-      // Let's relax it slightly: 
-      // If sameDomainOnly is true (default), we only allow exact hostname match.
-      // But we want to change default behavior to allow subdomains.
-
-      // Let's define "root domain".
-      const parts = this.baseDomain.split('.');
-      const rootDomain = parts.length > 2 ? parts.slice(-2).join('.') : this.baseDomain;
-
-      if (this.options.sameDomainOnly) {
-        // Strict mode
-        if (urlObj.hostname !== this.baseDomain) {
-          return false;
-        }
-      } else {
-        // "Smart" mode: Allow subdomains of the root domain
-        if (!urlObj.hostname.endsWith(rootDomain)) {
-          console.log(`Skipping external URL: ${url} (outside ${rootDomain})`);
-          return false;
-        }
-      }
-
-      // Exclude patterns
-      for (const pattern of this.options.excludePatterns) {
-        if (url.toLowerCase().includes(pattern.toLowerCase())) {
-          console.log(`Skipping excluded URL: ${url} (contains ${pattern})`);
-          return false;
-        }
-      }
-
-      // Include patterns (if specified, URL must match at least one)
-      if (this.options.includePatterns.length > 0) {
-        const matchesInclude = this.options.includePatterns.some(pattern =>
-          url.toLowerCase().includes(pattern.toLowerCase())
-        );
-
-        // Also check if URL path is relevant
-        const path = urlObj.pathname.toLowerCase();
-        const isRelevant = this.options.relevantKeywords.some(keyword =>
-          path.includes(keyword.toLowerCase()) || path === '/' || path === ''
-        );
-
-        if (!matchesInclude && !isRelevant) {
-          console.log(`Skipping non-relevant URL: ${url}`);
-          return false;
-        }
-      }
-
-      // Check file extensions
-      const path = urlObj.pathname.toLowerCase();
-      const excludedExtensions = ['.css', '.js', '.jpg', '.png', '.gif', '.pdf', '.zip', '.svg', '.ico'];
-      if (excludedExtensions.some(ext => path.endsWith(ext))) {
-        console.log(`Skipping static file: ${url}`);
-        return false;
-      }
-
-      return true;
-
-    } catch (error) {
-      return false;
-    }
+  private async fetchPage(url: string, depth: number): Promise<CrawledPage> {
+    const response = await axios.get(url, requestOptions(this.target));
+    const finalUrl: string = response.request?.res?.responseUrl ?? url;
+    const $ = cheerio.load(typeof response.data === "string" ? response.data : "");
+    return { url: finalUrl, depth, links: this.extractLinks($, finalUrl), formCount: $("form").length };
   }
 
   private extractLinks($: cheerio.CheerioAPI, baseUrl: string): string[] {
-    const links: string[] = [];
-
-    $('a[href]').each((_, element) => {
-      const href = $(element).attr('href');
-      if (href) {
-        try {
-          const absoluteUrl = new URL(href, baseUrl).href;
-          if (this.shouldCrawlUrl(absoluteUrl) && !this.visitedUrls.has(absoluteUrl)) {
-            links.push(absoluteUrl);
-          }
-        } catch (error) {
-          // Invalid URL, skip
-        }
-      }
+    const links = new Set<string>();
+    $("a[href]").each((_, element) => {
+      const href = $(element).attr("href")!;
+      if (!URL.canParse(href, baseUrl)) return;
+      const link = new URL(href, baseUrl);
+      link.hash = "";
+      if (this.shouldCrawl(link)) links.add(link.href);
     });
-
-    return [...new Set(links)]; // Remove duplicates
+    return [...links];
   }
 
-  private extractForms($: cheerio.CheerioAPI, baseUrl: string): any[] {
-    const forms: any[] = [];
-
-    $('form').each((_, element) => {
-      const $form = $(element);
-      const action = $form.attr('action') || '';
-      const method = $form.attr('method') || 'GET';
-
-      try {
-        const actionUrl = action ? new URL(action, baseUrl).href : baseUrl;
-
-        const inputs: any[] = [];
-        $form.find('input, textarea, select').each((_, input) => {
-          const $input = $(input);
-          inputs.push({
-            name: $input.attr('name'),
-            type: $input.attr('type'),
-            required: $input.attr('required') !== undefined,
-            value: $input.attr('value') || ''
-          });
-        });
-
-        forms.push({
-          action: actionUrl,
-          method: method.toUpperCase(),
-          inputs: inputs.filter(input => input.name)
-        });
-
-      } catch (error: any) {
-        console.error('Error parsing form:', error.message);
-      }
-    });
-
-    return forms;
+  private shouldCrawl(url: URL): boolean {
+    return (
+      /^https?:$/.test(url.protocol) &&
+      isInScope(url.hostname, this.target) &&
+      !UNSAFE_PATH.test(url.pathname + url.search) &&
+      !STATIC_FILE.test(url.pathname)
+    );
   }
 
-  getCrawlStats(): object {
+  getCrawlStats() {
     return {
-      totalPages: this.crawledPages.length,
-      totalForms: this.crawledPages.reduce((sum, page) => sum + page.forms.length, 0),
-      totalLinks: this.crawledPages.reduce((sum, page) => sum + page.links.length, 0),
-      visitedUrls: this.visitedUrls.size,
-      maxDepthReached: Math.max(...this.crawledPages.map(p => p.depth), 0)
+      totalPages: this.pages.length,
+      totalForms: this.pages.reduce((sum, page) => sum + page.formCount, 0),
+      totalLinks: this.pages.reduce((sum, page) => sum + page.links.length, 0),
+      visitedUrls: this.seen.size,
+      maxDepthReached: Math.max(0, ...this.pages.map((page) => page.depth)),
     };
   }
-  // Expose crawled pages for external use
-  public getCrawledPages(): CrawledPage[] {
-    return this.crawledPages;
-  }
 }
-

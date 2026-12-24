@@ -7,10 +7,12 @@
     "shared"
   ],
   "scripts": {
-    "install:all": "npm install && cd client && npm install && cd ../server && npm install",
     "dev:client": "cd client && npm run dev",
     "dev:server": "cd server && npm run dev",
     "dev": "concurrently \"npm run dev:client\" \"npm run dev:server\"",
+    "demo:target": "tsx server/test/vulnerable-app.ts",
+    "test": "cd server && npm test",
+    "typecheck": "tsc --noEmit -p client && tsc --noEmit -p server",
     "build:all": "cd client && npm run build && cd ../server && npm run build",
     "start": "cd server && node dist/index.js",
     "heroku-postbuild": "cd server && npm install",

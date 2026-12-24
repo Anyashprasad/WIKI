@@ -1,0 +1,3 @@
+# Built bundles are committed for the Heroku deploy; keep them out of diffs and language stats.
+client/dist/** linguist-generated
+server/dist/** linguist-generated

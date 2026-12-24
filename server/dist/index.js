@@ -2,15 +2,78 @@
 import express from "express";
 import cors from "cors";
 
+// allowed-origins.ts
+var ALLOWED_ORIGINS = [
+  "https://www.wikiscan.dev",
+  "https://wikiscan.dev",
+  "https://wiki-client-i978dzgi8-23051977-8870s-projects.vercel.app",
+  "http://localhost:5173"
+];
+
 // routes.ts
 import { createServer } from "http";
+import ExcelJS from "exceljs";
+import PDFDocument from "pdfkit";
+
+// ../shared/index.ts
+import { z } from "zod";
+var insertScanSchema = z.object({
+  url: z.string().trim().url().refine((url) => /^https?:\/\//i.test(url), "Only http(s) URLs can be scanned")
+});
+
+// remediation.ts
+var REMEDIATION = {
+  "SQL Injection": `1. Use parameterized queries for every statement that contains user input.
+2. Do not build SQL with string concatenation, including ORDER BY and table names. Map those to an allowlist.
+3. Connect with a database account that has only the permissions the application needs.
+4. Return a generic error page and log the database error on the server.
+
+// Vulnerable
+db.query("SELECT * FROM users WHERE id = '" + req.query.id + "'");
+
+// Fixed
+db.query("SELECT * FROM users WHERE id = $1", [req.query.id]);`,
+  XSS: `1. Encode output for the place it lands in: HTML body, attribute, URL or script.
+2. Prefer a template engine or framework that escapes by default (React, Jinja2, Razor).
+3. In the browser, write text with textContent. If you must insert HTML, sanitize it with DOMPurify first.
+4. Add a Content-Security-Policy without 'unsafe-inline' as a second layer.
+
+// Vulnerable
+results.innerHTML = "Results for " + query;
+
+// Fixed
+results.textContent = "Results for " + query;`,
+  CSRF: `1. Put an unpredictable, per-session token in every state-changing form and verify it on the server.
+2. Set session cookies to SameSite=Lax or Strict, plus Secure and HttpOnly.
+3. Check the Origin header on state-changing requests.
+4. Never change state in a GET handler.
+
+<!-- Fixed -->
+<form method="POST" action="/account/email">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="email" name="email">
+</form>`,
+  "Information Disclosure": `1. Remove or shorten headers that name the server software and version.
+2. Show users a generic error page. Send stack traces and database errors to the server log only.
+3. Turn off debug mode in production.
+
+# nginx
+server_tokens off;
+
+# Apache
+ServerTokens Prod
+ServerSignature Off`
+};
+function remediationFor(category) {
+  return Object.hasOwn(REMEDIATION, category) ? REMEDIATION[category] : "No specific advice is available for this category. The OWASP Cheat Sheet Series is a good starting point: https://cheatsheetseries.owasp.org";
+}
 
 // storage.ts
 import { randomUUID } from "crypto";
 var MemStorage = class {
+  scans;
   constructor() {
     this.scans = /* @__PURE__ */ new Map();
-    this.chatMessages = /* @__PURE__ */ new Map();
   }
   async createScan(insertScan) {
     const id = randomUUID();
@@ -42,1082 +105,285 @@ var MemStorage = class {
   async getScans() {
     return Array.from(this.scans.values());
   }
-  async createChatMessage(insertMessage) {
-    const id = randomUUID();
-    const message = {
-      ...insertMessage,
-      id,
-      response: null,
-      createdAt: /* @__PURE__ */ new Date()
-    };
-    this.chatMessages.set(id, message);
-    return message;
-  }
-  async getChatMessage(id) {
-    return this.chatMessages.get(id);
-  }
-  async updateChatMessage(id, updates) {
-    const message = this.chatMessages.get(id);
-    if (!message) return void 0;
-    const updatedMessage = { ...message, ...updates };
-    this.chatMessages.set(id, updatedMessage);
-    return updatedMessage;
-  }
-  async getChatMessages() {
-    return Array.from(this.chatMessages.values());
-  }
 };
 var storage = new MemStorage();
-
-// ../shared/index.ts
-import { sql } from "drizzle-orm";
-import { pgTable, text, varchar, jsonb, timestamp, integer } from "drizzle-orm/pg-core";
-import { createInsertSchema } from "drizzle-zod";
-var scans = pgTable("scans", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  url: text("url").notNull(),
-  status: text("status").notNull().default("pending"),
-  vulnerabilities: jsonb("vulnerabilities").default(sql`'[]'::jsonb`),
-  pagesScanned: integer("pages_scanned").default(0),
-  formsFound: integer("forms_found").default(0),
-  // <-- ADD THIS
-  endpointsTested: integer("endpoints_tested").default(0),
-  // <-- ADD THIS
-  crawlStats: jsonb("crawl_stats").default(sql`'{}'::jsonb`),
-  createdAt: timestamp("created_at").defaultNow(),
-  completedAt: timestamp("completed_at")
-});
-var chatMessages = pgTable("chat_messages", {
-  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  message: text("message").notNull(),
-  response: text("response"),
-  createdAt: timestamp("created_at").defaultNow()
-});
-var insertScanSchema = createInsertSchema(scans).pick({
-  url: true
-});
-var insertChatMessageSchema = createInsertSchema(chatMessages).pick({
-  message: true
-});
-
-// routes.ts
-import ExcelJS from "exceljs";
-import PDFDocument from "pdfkit";
-
-// vulnerability-scanner.ts
-import axios2 from "axios";
-import * as cheerio2 from "cheerio";
-import { JSDOM } from "jsdom";
-import { URL as URL2 } from "url";
 
 // web-crawler.ts
 import axios from "axios";
 import * as cheerio from "cheerio";
-import { URL } from "url";
+
+// target-policy.js
+import dns from "dns/promises";
+import { BlockList } from "net";
+var privateRanges = new BlockList();
+for (const [net, prefix] of [
+  ["0.0.0.0", 8],
+  ["10.0.0.0", 8],
+  ["100.64.0.0", 10],
+  ["127.0.0.0", 8],
+  ["169.254.0.0", 16],
+  ["172.16.0.0", 12],
+  ["192.0.0.0", 24],
+  ["192.168.0.0", 16],
+  ["198.18.0.0", 15],
+  ["224.0.0.0", 3]
+]) privateRanges.addSubnet(net, prefix, "ipv4");
+for (const [net, prefix] of [
+  ["::", 127],
+  ["64:ff9b::", 96],
+  ["fc00::", 7],
+  ["fe80::", 10],
+  ["ff00::", 8]
+]) privateRanges.addSubnet(net, prefix, "ipv6");
+function isInScope(hostname, target) {
+  const root = target.replace(/^www\./, "");
+  return hostname === root || hostname.endsWith(`.${root}`);
+}
+async function guardedLookup(hostname) {
+  const addresses = await dns.lookup(hostname.replace(/^\[|\]$/g, ""), { all: true });
+  const guarded = process.env.NODE_ENV === "production" && process.env.ALLOW_PRIVATE_TARGETS !== "true";
+  if (guarded && addresses.some((a) => privateRanges.check(a.address, a.family === 6 ? "ipv6" : "ipv4"))) {
+    throw new Error(`${hostname} resolves to a private or reserved address`);
+  }
+  return [addresses];
+}
+function requestOptions(target) {
+  return {
+    timeout: 1e4,
+    maxContentLength: 5 * 1024 * 1024,
+    headers: { "User-Agent": "WIKI-Security-Scanner/1.0" },
+    lookup: guardedLookup,
+    beforeRedirect: ({ hostname }) => {
+      if (!isInScope(hostname, target)) throw new Error(`redirect to out-of-scope host ${hostname}`);
+    }
+  };
+}
+
+// web-crawler.ts
+var UNSAFE_PATH = /log[-_]?out|sign[-_]?out|unsubscribe|delete|remove|destroy/i;
+var STATIC_FILE = /\.(css|m?js|json|xml|txt|jpe?g|png|gif|webp|svg|ico|pdf|zip|gz|woff2?|mp[34])$/i;
 var SmartWebCrawler = class {
-  constructor(options = {}) {
-    this.visitedUrls = /* @__PURE__ */ new Set();
-    this.crawledPages = [];
-    this.baseDomain = "";
-    this.defaultOptions = {
-      maxDepth: 3,
-      maxPages: 20,
-      sameDomainOnly: false,
-      // Changed to false to allow external crawling
-      includePatterns: [
-        "dashboard",
-        "admin",
-        "settings",
-        "profile",
-        "account",
-        "home",
-        "index",
-        "main",
-        "login",
-        "register",
-        "users",
-        "products",
-        "services",
-        "pages",
-        "api",
-        "v1",
-        "v2",
-        "endpoints"
-      ],
-      excludePatterns: [
-        "logout",
-        "signout",
-        "unsubscribe",
-        "delete",
-        "remove",
-        "destroy",
-        "cdn",
-        "static",
-        "assets",
-        "images",
-        "css",
-        "js",
-        "jpg",
-        "png",
-        "gif",
-        "pdf",
-        "zip",
-        "facebook.com",
-        "twitter.com",
-        "linkedin.com",
-        "google.com",
-        "youtube.com",
-        "instagram.com"
-      ],
-      relevantKeywords: [
-        "dashboard",
-        "admin",
-        "settings",
-        "profile",
-        "account",
-        "user",
-        "login",
-        "register",
-        "home",
-        "main",
-        "product",
-        "service",
-        "page",
-        "content"
-      ]
-    };
-    this.options = { ...this.defaultOptions, ...options };
+  constructor(options) {
+    this.options = options;
   }
+  pages = [];
+  seen = /* @__PURE__ */ new Set();
+  target = "";
+  /** Rejects when the start page itself cannot be fetched; broken inner links are skipped. */
   async crawl(startUrl) {
-    console.log(`\u{1F577}\uFE0F  Starting smart crawl from: ${startUrl}`);
-    try {
-      const url = new URL(startUrl);
-      this.baseDomain = url.hostname;
-      await this.crawlPage(startUrl, 0);
-      console.log(`\u2705 Crawl completed! Found ${this.crawledPages.length} relevant pages`);
-      return this.crawledPages;
-    } catch (error) {
-      console.error("\u274C Crawl error:", error);
-      return this.crawledPages;
+    const start = new URL(startUrl);
+    start.hash = "";
+    this.target = start.hostname;
+    await guardedLookup(this.target);
+    const { maxDepth, maxPages } = this.options;
+    const queue = [{ url: start.href, depth: 0 }];
+    this.seen.add(start.href);
+    for (let requests = 0; queue.length && this.pages.length < maxPages && requests < maxPages * 3; requests++) {
+      const { url, depth } = queue.shift();
+      let page;
+      try {
+        page = await this.fetchPage(url, depth);
+      } catch (error) {
+        if (depth === 0) throw error;
+        console.warn(`Skipping ${url}: ${error.message}`);
+        continue;
+      }
+      if (this.pages.some((p) => p.url === page.url)) continue;
+      this.pages.push(page);
+      if (depth === maxDepth) continue;
+      for (const link of page.links) {
+        if (this.seen.has(link)) continue;
+        this.seen.add(link);
+        queue.push({ url: link, depth: depth + 1 });
+      }
     }
+    return this.pages;
   }
-  async crawlPage(url, depth) {
-    if (depth > this.options.maxDepth) return;
-    if (this.visitedUrls.has(url)) return;
-    if (this.crawledPages.length >= this.options.maxPages) return;
-    if (!this.shouldCrawlUrl(url)) return;
-    this.visitedUrls.add(url);
-    console.log(`\u{1F578}\uFE0F  Crawling: ${url} (depth: ${depth})`);
-    try {
-      const response = await axios.get(url, {
-        timeout: 1e4,
-        headers: {
-          "User-Agent": "SecureScan-Crawler/1.0 (Security Scanner)"
-        }
-      });
-      const $ = cheerio.load(response.data);
-      const title = $("title").text().trim() || "No Title";
-      const links = this.extractLinks($, url);
-      const forms = this.extractForms($, url);
-      const page = {
-        url,
-        title,
-        links,
-        forms,
-        depth
-      };
-      this.crawledPages.push(page);
-      for (const link of links) {
-        if (this.crawledPages.length < this.options.maxPages && !this.visitedUrls.has(link)) {
-          await this.crawlPage(link, depth + 1);
-        }
-      }
-    } catch (error) {
-      console.error(`\u274C Error crawling ${url}:`, error.message);
-    }
-  }
-  shouldCrawlUrl(url) {
-    try {
-      const urlObj = new URL(url);
-      const parts = this.baseDomain.split(".");
-      const rootDomain = parts.length > 2 ? parts.slice(-2).join(".") : this.baseDomain;
-      if (this.options.sameDomainOnly) {
-        if (urlObj.hostname !== this.baseDomain) {
-          return false;
-        }
-      } else {
-        if (!urlObj.hostname.endsWith(rootDomain)) {
-          console.log(`Skipping external URL: ${url} (outside ${rootDomain})`);
-          return false;
-        }
-      }
-      for (const pattern of this.options.excludePatterns) {
-        if (url.toLowerCase().includes(pattern.toLowerCase())) {
-          console.log(`Skipping excluded URL: ${url} (contains ${pattern})`);
-          return false;
-        }
-      }
-      if (this.options.includePatterns.length > 0) {
-        const matchesInclude = this.options.includePatterns.some(
-          (pattern) => url.toLowerCase().includes(pattern.toLowerCase())
-        );
-        const path4 = urlObj.pathname.toLowerCase();
-        const isRelevant = this.options.relevantKeywords.some(
-          (keyword) => path4.includes(keyword.toLowerCase()) || path4 === "/" || path4 === ""
-        );
-        if (!matchesInclude && !isRelevant) {
-          console.log(`Skipping non-relevant URL: ${url}`);
-          return false;
-        }
-      }
-      const path3 = urlObj.pathname.toLowerCase();
-      const excludedExtensions = [".css", ".js", ".jpg", ".png", ".gif", ".pdf", ".zip", ".svg", ".ico"];
-      if (excludedExtensions.some((ext) => path3.endsWith(ext))) {
-        console.log(`Skipping static file: ${url}`);
-        return false;
-      }
-      return true;
-    } catch (error) {
-      return false;
-    }
+  async fetchPage(url, depth) {
+    const response = await axios.get(url, requestOptions(this.target));
+    const finalUrl = response.request?.res?.responseUrl ?? url;
+    const $ = cheerio.load(typeof response.data === "string" ? response.data : "");
+    return { url: finalUrl, depth, links: this.extractLinks($, finalUrl), formCount: $("form").length };
   }
   extractLinks($, baseUrl) {
-    const links = [];
+    const links = /* @__PURE__ */ new Set();
     $("a[href]").each((_, element) => {
       const href = $(element).attr("href");
-      if (href) {
-        try {
-          const absoluteUrl = new URL(href, baseUrl).href;
-          if (this.shouldCrawlUrl(absoluteUrl) && !this.visitedUrls.has(absoluteUrl)) {
-            links.push(absoluteUrl);
-          }
-        } catch (error) {
-        }
-      }
+      if (!URL.canParse(href, baseUrl)) return;
+      const link = new URL(href, baseUrl);
+      link.hash = "";
+      if (this.shouldCrawl(link)) links.add(link.href);
     });
-    return [...new Set(links)];
+    return [...links];
   }
-  extractForms($, baseUrl) {
-    const forms = [];
-    $("form").each((_, element) => {
-      const $form = $(element);
-      const action = $form.attr("action") || "";
-      const method = $form.attr("method") || "GET";
-      try {
-        const actionUrl = action ? new URL(action, baseUrl).href : baseUrl;
-        const inputs = [];
-        $form.find("input, textarea, select").each((_2, input) => {
-          const $input = $(input);
-          inputs.push({
-            name: $input.attr("name"),
-            type: $input.attr("type"),
-            required: $input.attr("required") !== void 0,
-            value: $input.attr("value") || ""
-          });
-        });
-        forms.push({
-          action: actionUrl,
-          method: method.toUpperCase(),
-          inputs: inputs.filter((input) => input.name)
-        });
-      } catch (error) {
-        console.error("Error parsing form:", error.message);
-      }
-    });
-    return forms;
+  shouldCrawl(url) {
+    return /^https?:$/.test(url.protocol) && isInScope(url.hostname, this.target) && !UNSAFE_PATH.test(url.pathname + url.search) && !STATIC_FILE.test(url.pathname);
   }
   getCrawlStats() {
     return {
-      totalPages: this.crawledPages.length,
-      totalForms: this.crawledPages.reduce((sum, page) => sum + page.forms.length, 0),
-      totalLinks: this.crawledPages.reduce((sum, page) => sum + page.links.length, 0),
-      visitedUrls: this.visitedUrls.size,
-      maxDepthReached: Math.max(...this.crawledPages.map((p) => p.depth), 0)
+      totalPages: this.pages.length,
+      totalForms: this.pages.reduce((sum2, page) => sum2 + page.formCount, 0),
+      totalLinks: this.pages.reduce((sum2, page) => sum2 + page.links.length, 0),
+      visitedUrls: this.seen.size,
+      maxDepthReached: Math.max(0, ...this.pages.map((page) => page.depth))
     };
-  }
-  // Expose crawled pages for external use
-  getCrawledPages() {
-    return this.crawledPages;
   }
 };
 
 // worker-pool.ts
-import { Worker } from "worker_threads";
-import path from "path";
 import { EventEmitter } from "events";
+import path from "path";
 import { fileURLToPath } from "url";
-var __filename = fileURLToPath(import.meta.url);
-var __dirname = path.dirname(__filename);
+import { Worker } from "worker_threads";
+var WORKER_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "scan-worker.js");
 var WorkerPool = class extends EventEmitter {
-  constructor(options = {}) {
+  /** `pageDelay` is the minimum time in ms between two page starts. */
+  constructor(workerCount, pageDelay) {
     super();
-    this.workers = [];
-    this.taskQueue = [];
-    this.activeTasks = /* @__PURE__ */ new Map();
-    this.scanStates = /* @__PURE__ */ new Map();
-    this.requestCount = 0;
-    this.lastRequestTime = 0;
-    this.nextTaskId = 0;
-    this.isProcessing = false;
-    this.isShuttingDown = false;
-    this.workerCount = options.workerCount ?? 5;
-    this.rateLimitDelay = options.rateLimitDelay ?? 500;
-    this.maxConcurrentRequests = options.maxConcurrentRequests ?? 10;
-    this.initializeWorkers();
+    this.pageDelay = pageDelay;
+    for (let i = 0; i < workerCount; i++) this.startWorker(i);
   }
-  initializeWorkers() {
-    const workerPath = path.resolve(__dirname, "scan-worker.cjs");
-    for (let i = 0; i < this.workerCount; i++) {
-      this.createWorker(i, workerPath);
-    }
-  }
-  createWorker(index, workerPath) {
-    if (this.isShuttingDown) return;
-    try {
-      const worker = new Worker(workerPath, {
-        workerData: { workerId: index }
-        // Removed execArgv as it can cause issues with .cjs files in some environments
-      });
-      worker.on("message", (msg) => {
-        if (msg && msg.__internal_log) {
-          console.log(`WORKER[${index}] internal:`, ...msg.__internal_log.payload || []);
-          return;
-        }
-        this.handleWorkerResult(msg);
-      });
-      worker.on("error", (err) => {
-        console.error(`Worker ${index} error event:`, err);
-        this.emit("error", { workerId: index, error: err });
-      });
-      worker.on("exit", (code) => {
-        if (this.isShuttingDown) return;
-        if (code !== 0) {
-          console.warn(`Worker ${index} exited with code: ${code}`);
-          this.emit("workerExit", { workerId: index, code });
-          const workerKey = `worker-${index}`;
-          const active = this.activeTasks.get(workerKey);
-          if (active) {
-            const { resolve, reject, id } = active.task;
-            reject?.(new Error(`Worker ${index} exited unexpectedly with code ${code}`));
-            this.activeTasks.delete(workerKey);
-          }
-          console.log(`Restarting worker ${index}...`);
-          this.workers[index] = null;
-          this.createWorker(index, workerPath);
-        }
-      });
-      if (this.workers[index]) {
-        this.workers[index] = worker;
-      } else {
-        this.workers.push(worker);
-      }
-    } catch (e) {
-      console.error(`Failed to create worker ${index}:`, e);
-    }
-  }
-  addTask(task) {
-    if (this.isShuttingDown) {
-      return Promise.reject(new Error("Worker pool is shutting down"));
-    }
-    const taskId = task.id || `task-${this.nextTaskId++}`;
-    const wrapped = { ...task, id: taskId };
-    return new Promise((resolve, reject) => {
-      this.taskQueue.push({ ...wrapped, resolve, reject });
-      if (task.priority) {
-        this.taskQueue.sort((a, b) => (b.priority || 0) - (a.priority || 0));
-      }
-      this.processQueue();
+  workers = [];
+  queue = [];
+  active = /* @__PURE__ */ new Map();
+  lastStart = 0;
+  isProcessing = false;
+  isShuttingDown = false;
+  startWorker(index) {
+    const worker = new Worker(WORKER_PATH);
+    this.workers[index] = worker;
+    worker.on("message", ({ data, error }) => this.finish(index, data, error));
+    worker.on("error", (error) => console.error(`Worker ${index} crashed:`, error));
+    worker.on("exit", (code) => {
+      if (!this.isShuttingDown) this.startWorker(index);
+      this.finish(index, void 0, `worker exited with code ${code}`);
     });
+  }
+  finish(index, data, error) {
+    const task = this.active.get(index);
+    if (!task) return;
+    this.active.delete(index);
+    if (data) task.resolve(data);
+    else task.reject(new Error(error));
+    this.emit("page", data);
+    void this.processQueue();
   }
   async processQueue() {
-    if (this.isProcessing || this.isShuttingDown) return;
+    if (this.isProcessing) return;
     this.isProcessing = true;
-    try {
-      while (this.taskQueue.length > 0) {
-        if (this.isShuttingDown) break;
-        const now = Date.now();
-        const sinceLast = now - this.lastRequestTime;
-        if (this.requestCount >= this.maxConcurrentRequests) {
-          break;
-        }
-        if (this.requestCount > 0 && sinceLast < this.rateLimitDelay) {
-          await new Promise((r) => setTimeout(r, Math.max(this.rateLimitDelay - sinceLast, 50)));
-          continue;
-        }
-        const freeIndex = this.workers.findIndex((w, idx) => w && !this.activeTasks.has(`worker-${idx}`));
-        if (freeIndex === -1) {
-          break;
-        }
-        const task = this.taskQueue.shift();
-        if (!task) break;
-        const workerKey = `worker-${freeIndex}`;
-        this.activeTasks.set(workerKey, { task, workerId: freeIndex });
-        this.requestCount++;
-        this.lastRequestTime = Date.now();
-        const { resolve, reject, ...msg } = task;
-        try {
-          this.workers[freeIndex].postMessage(msg);
-        } catch (err) {
-          console.error(`Failed to post message to worker ${freeIndex}:`, err);
-          reject?.(err);
-          this.activeTasks.delete(workerKey);
-          this.requestCount--;
-        }
+    while (this.queue.length > 0 && !this.isShuttingDown) {
+      const free = this.workers.findIndex((_, index) => !this.active.has(index));
+      if (free === -1) break;
+      const wait = this.lastStart + this.pageDelay - Date.now();
+      if (wait > 0) {
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        continue;
       }
-    } finally {
-      this.isProcessing = false;
-      if (this.taskQueue.length > 0 && !this.isShuttingDown) {
-        setTimeout(() => this.processQueue(), 100);
-      }
+      const task = this.queue.shift();
+      this.active.set(free, task);
+      this.lastStart = Date.now();
+      this.workers[free].postMessage(task.url);
     }
+    this.isProcessing = false;
   }
-  handleWorkerResult(result) {
-    const { taskId, success, data, error, workerId } = result;
-    this.requestCount = Math.max(0, this.requestCount - 1);
-    this.lastRequestTime = Date.now();
-    const workerKey = `worker-${workerId}`;
-    const entry = this.activeTasks.get(workerKey);
-    if (entry && entry.task.id === taskId) {
-      const { resolve, reject } = entry.task;
-      if (success) resolve?.(result);
-      else reject?.(new Error(error || "Worker returned failure"));
-      this.activeTasks.delete(workerKey);
-    }
-    this.emit("result", result);
-    if (taskId && taskId.includes("::")) {
-      this.updateScanStats(taskId, data);
-    }
-    this.processQueue();
-  }
-  updateScanStats(taskId, data) {
-    const scanId = taskId.split("::")[0];
-    const state = this.scanStates.get(scanId);
-    if (state) {
-      state.pagesScanned = Math.min(state.pagesScanned + 1, state.totalPages);
-      if (data) {
-        state.vulnerabilitiesFound += Array.isArray(data.vulnerabilities) ? data.vulnerabilities.length : 0;
-        state.formsFound += typeof data.formsFound === "number" ? data.formsFound : 0;
-        state.endpointsTested += typeof data.endpointsTested === "number" ? data.endpointsTested : 0;
-      }
-      const progress = state.totalPages > 0 ? Math.round(state.pagesScanned / state.totalPages * 100) : 0;
-      this.emit("progress", {
-        scanId,
-        status: state.pagesScanned >= state.totalPages ? "completed" : "running",
-        progress,
-        pagesScanned: state.pagesScanned,
-        totalPages: state.totalPages,
-        vulnerabilitiesFound: state.vulnerabilitiesFound,
-        formsFound: state.formsFound,
-        endpointsTested: state.endpointsTested
-      });
-      if (state.pagesScanned >= state.totalPages) {
-        state.status = "completed";
-        this.scanStates.delete(scanId);
-      }
-    }
-  }
-  async scanPages(scanId, pages) {
-    if (this.isShuttingDown) return [];
-    const state = {
-      scanId,
-      totalPages: pages.length,
-      pagesScanned: 0,
-      vulnerabilitiesFound: 0,
-      formsFound: 0,
-      endpointsTested: 0,
-      startTime: Date.now(),
-      status: "running"
-    };
-    this.scanStates.set(scanId, state);
-    const promises = pages.map(
-      (p, idx) => this.addTask({
-        id: `${scanId}::page-${idx}`,
-        type: "scan",
-        data: p,
-        priority: 1
-      })
+  /** Scans every URL and returns the results of the pages that succeeded. */
+  async scanPages(urls) {
+    const pages = urls.map(
+      (url) => new Promise((resolve, reject) => this.queue.push({ url, resolve, reject }))
     );
-    const settled = await Promise.allSettled(promises);
-    const ok = settled.filter((s) => s.status === "fulfilled").map((s) => s.value);
-    this.emit("progress", {
-      scanId,
-      status: "completed",
-      progress: 100,
-      pagesScanned: state.pagesScanned,
-      totalPages: state.totalPages,
-      vulnerabilitiesFound: state.vulnerabilitiesFound,
-      formsFound: state.formsFound,
-      endpointsTested: state.endpointsTested
-    });
-    return ok;
-  }
-  getStats() {
-    return {
-      workerCount: this.workerCount,
-      activeTasks: this.activeTasks.size,
-      queuedTasks: this.taskQueue.length,
-      requestCount: this.requestCount
-    };
+    void this.processQueue();
+    const settled = await Promise.allSettled(pages);
+    return settled.flatMap((page) => page.status === "fulfilled" ? [page.value] : []);
   }
   async shutdown() {
     this.isShuttingDown = true;
-    while (this.activeTasks.size > 0) {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    await Promise.all(this.workers.map((w) => w ? w.terminate() : Promise.resolve()));
-    this.workers = [];
+    await Promise.all(this.workers.map((worker) => worker.terminate()));
   }
 };
 
 // vulnerability-scanner.ts
+var WORKER_COUNT = 5;
+var PAGE_DELAY_MS = 2e3;
+var SEVERITY_ORDER = ["Critical", "High", "Medium", "Low"];
 var VulnerabilityScanner = class {
-  /**
-   * Creates a new instance of the VulnerabilityScanner.
-   * 
-   * @param url - The target URL to scan.
-   * @param scanId - The unique ID of the scan session.
-   * @param wsServer - Optional WebSocket server for real-time progress updates.
-   */
   constructor(url, scanId, wsServer) {
-    // Changed from url
-    this.vulnerabilities = [];
-    this.formsFound = 0;
-    this.endpointsTested = 0;
-    this.pagesScanned = 0;
-    this.crawledPages = [];
     this.url = url;
     this.scanId = scanId;
     this.wsServer = wsServer;
-    this.scanStartTime = Date.now();
-    const urlObj = new URL2(url);
-    const baseDomain = urlObj.hostname;
-    this.crawler = new SmartWebCrawler({
-      maxDepth: 2,
-      maxPages: 15,
-      sameDomainOnly: false,
-      // Allow external crawling for testing
-      includePatterns: [
-        "dashboard",
-        "admin",
-        "settings",
-        "profile",
-        "account",
-        "home",
-        "index",
-        "main",
-        "login",
-        "register",
-        "users",
-        "products",
-        "services",
-        "pages",
-        "api",
-        "v1",
-        "v2",
-        "endpoints",
-        "phone",
-        "agents",
-        "vulnweb.com",
-        "testphp",
-        "testhtml5",
-        "testasp",
-        "testaspnet",
-        "guestbook",
-        "cart",
-        "categories",
-        "artists",
-        "disclaimer"
-      ]
-    });
-    this.workerPool = new WorkerPool({
-      workerCount: 5,
-      rateLimitDelay: 2e3,
-      // 2 seconds between requests
-      maxConcurrentRequests: 10
-    });
   }
+  /** Rejects when nothing could be scanned, so an unreachable site never looks clean. */
   async scan() {
+    const crawler = new SmartWebCrawler({ maxDepth: 2, maxPages: 15 });
+    const pages = await crawler.crawl(this.url);
+    this.wsServer?.updateCrawlingProgress(this.scanId, pages.length);
+    const pool = new WorkerPool(WORKER_COUNT, PAGE_DELAY_MS);
     try {
-      console.log(`Starting comprehensive vulnerability scan for: ${this.url}`);
-      console.log("\u{1F577}\uFE0F  Starting web crawling...");
-      this.crawledPages = await this.crawler.crawl(this.url);
-      this.crawledPages = this.crawler.getCrawledPages().sort((a, b) => a.url.localeCompare(b.url));
-      console.log(`\u{1F577}\uFE0F  Crawling completed. ${this.crawledPages.length} pages ready for scanning.`);
-      if (this.wsServer && this.scanId) {
-        this.wsServer.updateCrawlingProgress(this.scanId, this.crawledPages.length);
-      }
-      console.log("\u{1F680} Starting concurrent page scanning with worker pool...");
-      let completedPages = 0;
-      let currentVulns = 0;
-      let currentForms = 0;
-      let currentEndpoints = 0;
-      const progressListener = (result) => {
-        completedPages++;
-        if (result.success && result.data) {
-          currentVulns += result.data.vulnerabilities?.length || 0;
-          currentForms += result.data.formsFound || 0;
-          currentEndpoints += result.data.endpointsTested || 0;
-        }
-        if (this.wsServer && this.scanId) {
-          this.wsServer.updateScanningProgress(
-            this.scanId,
-            completedPages,
-            currentVulns,
-            currentForms,
-            currentEndpoints,
-            this.vulnerabilities
-            // Pass current vulnerabilities
-          );
-        }
-      };
-      this.workerPool.on("result", progressListener);
-      const results = await this.workerPool.scanPages(this.scanId, this.crawledPages);
-      this.workerPool.off("result", progressListener);
-      for (const result of results) {
-        if (result.success && result.data) {
-          if (result.data.vulnerabilities && Array.isArray(result.data.vulnerabilities)) {
-            this.vulnerabilities.push(...result.data.vulnerabilities);
-          }
-          this.formsFound += result.data.formsFound || 0;
-          this.endpointsTested += result.data.endpointsTested || 0;
-          this.pagesScanned++;
-        }
-      }
-      const seen = /* @__PURE__ */ new Set();
-      this.vulnerabilities = this.vulnerabilities.filter((vuln) => {
-        const key = `${vuln.name}|${vuln.location}|${vuln.category}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-      const scanTime = Date.now() - this.scanStartTime;
-      const crawlStats = this.crawler.getCrawlStats();
-      console.log(`\u2705 Comprehensive scan completed!`);
-      console.log(`\u{1F4CA} Found ${this.vulnerabilities.length} vulnerabilities across ${this.pagesScanned} pages`);
-      await this.workerPool.shutdown();
-      await storage.updateScan(this.scanId, {
-        vulnerabilities: this.vulnerabilities,
-        pagesScanned: this.pagesScanned,
-        formsFound: this.formsFound,
-        endpointsTested: this.endpointsTested,
-        status: "completed"
-      });
+      this.reportProgress(pool);
+      const results = await pool.scanPages(pages.map((page) => page.url).sort());
+      if (results.length === 0) throw new Error("none of the crawled pages could be scanned");
       return {
-        vulnerabilities: this.vulnerabilities,
-        scanTime,
-        formsFound: this.formsFound,
-        endpointsTested: this.endpointsTested,
-        pagesScanned: this.pagesScanned,
-        crawlStats
+        vulnerabilities: dedupe(results.flatMap((result) => result.vulnerabilities)).sort(
+          (a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity)
+        ),
+        formsFound: sum(results, "formsFound"),
+        endpointsTested: sum(results, "endpointsTested"),
+        pagesScanned: results.length,
+        crawlStats: crawler.getCrawlStats()
       };
-    } catch (error) {
-      console.error("Scan error:", error);
-      if (this.workerPool) {
-        await this.workerPool.shutdown();
-      }
-      throw new Error(`Failed to scan ${this.url}: ${error.message}`);
+    } finally {
+      await pool.shutdown();
     }
   }
-  async fetchPage(url) {
-    try {
-      return await axios2.get(url, {
-        timeout: 1e4,
-        headers: {
-          "User-Agent": "SecureScan-Vulnerability-Scanner/1.0"
-        },
-        validateStatus: (status) => status < 500
-      });
-    } catch (error) {
-      throw new Error(`Failed to fetch ${url}: ${error.message}`);
-    }
-  }
-  async scanPage(page) {
-    try {
-      const response = await this.fetchPage(page.url);
-      const $ = cheerio2.load(response.data);
-      const dom = new JSDOM(response.data);
-      await this.scanForXSS($, dom, page.url);
-      await this.scanForSQLInjection($, page.url);
-      await this.scanForCSRF($, dom, page.url);
-      await this.scanForInformationDisclosure(response, page.url);
-      for (const form of page.forms) {
-        await this.scanFormForVulnerabilities(form, page.url);
-      }
-    } catch (error) {
-      console.error(`\u274C Error scanning page ${page.url}:`, error.message);
-    }
-  }
-  async scanFormForVulnerabilities(form, pageUrl) {
-    try {
-      for (const input of form.inputs) {
-        if (input.name) {
-          await this.testXSSPayload(form.action, form.method, input.name, pageUrl);
-          await this.testSQLInjection(form.action, form.method, input.name, pageUrl);
-        }
-      }
-    } catch (error) {
-      console.error(`\u274C Error scanning form on ${pageUrl}:`, error.message);
-    }
-  }
-  async scanForXSS($, dom, pageUrl) {
-    console.log(`Scanning for XSS vulnerabilities on: ${pageUrl}`);
-    const forms = $("form");
-    this.formsFound += forms.length;
-    for (let i = 0; i < forms.length; i++) {
-      const form = forms.eq(i);
-      const action = form.attr("action") || pageUrl;
-      const method = (form.attr("method") || "GET").toUpperCase();
-      const inputs = form.find('input[type="text"], input[type="search"], textarea');
-      for (let j = 0; j < inputs.length; j++) {
-        const input = inputs.eq(j);
-        const inputName = input.attr("name");
-        if (inputName) {
-          await this.testXSSPayload(action, method, inputName, pageUrl);
-        }
-      }
-    }
-    const url = new URL2(pageUrl);
-    for (const [param, value] of url.searchParams) {
-      await this.testURLXSS(pageUrl, param);
-    }
-    this.checkForExistingXSS($, dom, pageUrl);
-  }
-  async testXSSPayload(action, method, inputName, pageUrl) {
-    const xssPayloads = [
-      '<script>alert("XSS")</script>',
-      '"><script>alert("XSS")</script>',
-      '<img src=x onerror=alert("XSS")>',
-      'javascript:alert("XSS")',
-      '<svg onload=alert("XSS")>',
-      '"><img src=x onerror=alert("XSS")>',
-      `<iframe src="javascript:alert('XSS')"></iframe>`
-    ];
-    for (const payload of xssPayloads) {
-      try {
-        const url = action.startsWith("http") ? action : new URL2(action, pageUrl).href;
-        const params = new URLSearchParams();
-        params.append(inputName, payload);
-        this.endpointsTested++;
-        let response;
-        if (method === "POST") {
-          response = await axios2.post(url, params.toString(), {
-            headers: { "Content-Type": "application/x-www-form-urlencoded" },
-            timeout: 5e3
-          });
-        } else {
-          response = await axios2.get(`${url}?${params.toString()}`, { timeout: 5e3 });
-        }
-        if (this.containsPayload(response.data, payload)) {
-          this.addVulnerability({
-            id: `xss-${Date.now()}`,
-            name: "Cross-Site Scripting (XSS)",
-            severity: "High",
-            description: `Reflected XSS vulnerability found in form input "${inputName}" on page ${pageUrl}. User input is not properly sanitized before being reflected in the response.`,
-            location: `${method} ${url}`,
-            impact: "Malicious scripts could be executed in users' browsers, potentially stealing session tokens or performing actions on behalf of users.",
-            category: "XSS"
-          });
-          break;
-        }
-      } catch (error) {
-      }
-    }
-  }
-  async testURLXSS(url, param) {
-    const xssPayload = '<script>alert("XSS")</script>';
-    const testUrl = new URL2(url);
-    testUrl.searchParams.set(param, xssPayload);
-    try {
-      this.endpointsTested++;
-      const response = await axios2.get(testUrl.toString(), { timeout: 5e3 });
-      if (this.containsPayload(response.data, xssPayload)) {
-        this.addVulnerability({
-          id: `url-xss-${Date.now()}`,
-          name: "Cross-Site Scripting (XSS)",
-          severity: "High",
-          description: `Reflected XSS vulnerability found in URL parameter "${param}". User input is not properly sanitized before being reflected in the response.`,
-          location: `GET ${testUrl.pathname}`,
-          impact: "Malicious scripts could be executed in users' browsers, potentially stealing session tokens or performing actions on behalf of users.",
-          category: "XSS"
-        });
-      }
-    } catch (error) {
-    }
-  }
-  checkForExistingXSS($, dom, pageUrl) {
-    const scripts = $("script");
-    for (let i = 0; i < scripts.length; i++) {
-      const script = scripts.eq(i).html() || "";
-      if (script.includes("innerHTML") || script.includes("document.write")) {
-        this.addVulnerability({
-          id: `dom-xss-${Date.now()}`,
-          name: "DOM-Based Cross-Site Scripting (XSS)",
-          severity: "High",
-          description: `Potentially dangerous DOM manipulation detected on page ${pageUrl}. The page uses innerHTML or document.write which could lead to DOM-based XSS if user input is involved.`,
-          location: "Inline JavaScript",
-          impact: "Malicious scripts could be executed in users' browsers through DOM manipulation, potentially stealing session tokens or performing actions on behalf of users.",
-          category: "XSS"
-        });
-      }
-    }
-  }
-  async scanForSQLInjection($, pageUrl) {
-    console.log(`Scanning for SQL Injection vulnerabilities on: ${pageUrl}`);
-    const forms = $("form");
-    for (let i = 0; i < forms.length; i++) {
-      const form = forms.eq(i);
-      const action = form.attr("action") || pageUrl;
-      const method = (form.attr("method") || "GET").toUpperCase();
-      const inputs = form.find('input[type="text"], input[type="password"], input[type="email"], textarea');
-      for (let j = 0; j < inputs.length; j++) {
-        const input = inputs.eq(j);
-        const inputName = input.attr("name");
-        if (inputName) {
-          await this.testSQLInjection(action, method, inputName, pageUrl);
-        }
-      }
-    }
-  }
-  async testSQLInjection(action, method, inputName, pageUrl) {
-    const sqlPayloads = [
-      "' OR '1'='1",
-      "' OR 1=1--",
-      "'; DROP TABLE users;--",
-      "' UNION SELECT null, null, null--",
-      "admin'--",
-      "admin' #",
-      "admin'/*",
-      "' or 1=1#",
-      "' or 1=1--",
-      "' or 1=1/*",
-      "') or '1'='1--",
-      "') or ('1'='1--"
-    ];
-    for (const payload of sqlPayloads) {
-      try {
-        const url = action.startsWith("http") ? action : new URL2(action, pageUrl).href;
-        const params = new URLSearchParams();
-        params.append(inputName, payload);
-        this.endpointsTested++;
-        let response;
-        if (method === "POST") {
-          response = await axios2.post(url, params.toString(), {
-            headers: { "Content-Type": "application/x-www-form-urlencoded" },
-            timeout: 5e3
-          });
-        } else {
-          response = await axios2.get(`${url}?${params.toString()}`, { timeout: 5e3 });
-        }
-        if (this.containsSQLError(response.data)) {
-          this.addVulnerability({
-            id: `sqli-${Date.now()}`,
-            name: "SQL Injection",
-            severity: "Critical",
-            description: `SQL Injection vulnerability found in form input "${inputName}" on page ${pageUrl}. The application appears to be vulnerable to SQL injection attacks.`,
-            location: `${method} ${url}`,
-            impact: "Attackers could potentially access, modify, or delete database contents, including sensitive user information.",
-            category: "SQL Injection"
-          });
-          break;
-        }
-      } catch (error) {
-        if (error.response && this.containsSQLError(error.response.data)) {
-          this.addVulnerability({
-            id: `sqli-${Date.now()}`,
-            name: "SQL Injection",
-            severity: "Critical",
-            description: `SQL Injection vulnerability found in form input "${inputName}" on page ${pageUrl}. SQL error detected in response.`,
-            location: `${method} ${action}`,
-            impact: "Attackers could potentially access, modify, or delete database contents, including sensitive user information.",
-            category: "SQL Injection"
-          });
-          break;
-        }
-      }
-    }
-  }
-  async scanForCSRF($, dom, pageUrl) {
-    console.log(`Scanning for CSRF vulnerabilities on: ${pageUrl}`);
-    const forms = $("form");
-    for (let i = 0; i < forms.length; i++) {
-      const form = forms.eq(i);
-      const action = form.attr("action") || pageUrl;
-      const method = (form.attr("method") || "GET").toUpperCase();
-      const csrfTokens = form.find('input[type="hidden"][name*="csrf"], input[type="hidden"][name*="token"]');
-      const hasCSRFToken = csrfTokens.length > 0;
-      const sensitiveInputs = form.find('input[type="password"], input[name*="password"], input[name*="email"]');
-      const hasSensitiveData = sensitiveInputs.length > 0;
-      if (method === "POST" && hasSensitiveData && !hasCSRFToken) {
-        this.addVulnerability({
-          id: `csrf-${Date.now()}`,
-          name: "Cross-Site Request Forgery (CSRF)",
-          severity: "Medium",
-          description: `CSRF protection missing on sensitive form on page ${pageUrl}. State-changing operations can be performed without proper token validation.`,
-          location: `POST ${action}`,
-          impact: "Attackers could trick users into performing unintended actions like changing account settings or making transactions.",
-          category: "CSRF"
-        });
-      }
-    }
-  }
-  async scanForInformationDisclosure(response, pageUrl) {
-    console.log(`Scanning for information disclosure on: ${pageUrl}`);
-    const serverHeader = response.headers["server"];
-    if (serverHeader && serverHeader.includes("Apache")) {
-      this.addVulnerability({
-        id: `info-${Date.now()}`,
-        name: "Information Disclosure - Server Version",
-        severity: "Low",
-        description: `Server version is disclosed in HTTP headers on page ${pageUrl}. This information could help attackers identify potential vulnerabilities.`,
-        location: "HTTP Response Headers",
-        impact: "Attackers could use this information to identify specific vulnerabilities for the disclosed server version.",
-        category: "Information Disclosure"
-      });
-    }
-    const errorPatterns = [
-      /mysql_fetch_array/,
-      /ORA-[0-9]{5}/,
-      /Microsoft OLE DB Provider/,
-      /PostgreSQL query failed/,
-      /Warning:.*mysql_.*/
-    ];
-    for (const pattern of errorPatterns) {
-      if (pattern.test(response.data)) {
-        this.addVulnerability({
-          id: `error-${Date.now()}`,
-          name: "Information Disclosure - Error Messages",
-          severity: "Medium",
-          description: `Detailed error messages are exposed on page ${pageUrl}, potentially revealing system information.`,
-          location: "Application Response",
-          impact: "Attackers could use error messages to gather information about the underlying system and database.",
-          category: "Information Disclosure"
-        });
-        break;
-      }
-    }
-  }
-  containsPayload(responseData, payload) {
-    return responseData.toLowerCase().includes(payload.toLowerCase());
-  }
-  containsSQLError(responseData) {
-    const sqlErrors = [
-      "mysql_fetch_array",
-      "ORA-",
-      "Microsoft OLE DB Provider",
-      "PostgreSQL query failed",
-      "Warning: mysql_",
-      "SQL syntax",
-      "mysql_error",
-      "valid MySQL result",
-      "MySqlClient"
-    ];
-    const lowerData = responseData.toLowerCase();
-    return sqlErrors.some((error) => lowerData.includes(error.toLowerCase()));
-  }
-  addVulnerability(vulnerability) {
-    const exists = this.vulnerabilities.some(
-      (v) => v.name === vulnerability.name && v.location === vulnerability.location
-    );
-    if (!exists) {
-      this.vulnerabilities.push(vulnerability);
-    }
+  reportProgress(pool) {
+    const done = [];
+    let finished = 0;
+    pool.on("page", (result) => {
+      finished++;
+      if (result) done.push(result);
+      this.wsServer?.updateScanningProgress(
+        this.scanId,
+        finished,
+        dedupe(done.flatMap((page) => page.vulnerabilities)).length,
+        sum(done, "formsFound"),
+        sum(done, "endpointsTested")
+      );
+    });
   }
 };
+function sum(results, key) {
+  return results.reduce((total, result) => total + result[key], 0);
+}
+function dedupe(vulnerabilities) {
+  const byKey = /* @__PURE__ */ new Map();
+  for (const vuln of vulnerabilities) {
+    const key = [vuln.name, vuln.location, vuln.description].join("|");
+    if (!byKey.has(key)) byKey.set(key, vuln);
+  }
+  return [...byKey.values()];
+}
 
 // routes.ts
-async function performVulnerabilityScan(url, scanId, wsServer) {
+async function runScan(scan) {
+  const wsServer = global.wsServer;
   try {
-    console.log(`Starting comprehensive vulnerability scan for: ${url}`);
-    if (wsServer) {
-      wsServer.startScan(scanId, url, 0);
-    }
-    const scanner = new VulnerabilityScanner(url, scanId, wsServer);
-    const result = await scanner.scan();
-    console.log(`Scan completed in ${result.scanTime}ms`);
-    console.log(`Pages scanned: ${result.pagesScanned}`);
-    console.log(`Forms found: ${result.formsFound}`);
-    console.log(`Endpoints tested: ${result.endpointsTested}`);
-    console.log(`Vulnerabilities found: ${result.vulnerabilities.length}`);
-    return {
-      vulnerabilities: result.vulnerabilities,
-      pagesScanned: result.pagesScanned,
-      crawlStats: result.crawlStats || {}
-    };
+    await storage.updateScan(scan.id, { status: "scanning" });
+    wsServer?.startScan(scan.id);
+    const result = await new VulnerabilityScanner(scan.url, scan.id, wsServer).scan();
+    await storage.updateScan(scan.id, { ...result, status: "completed", completedAt: /* @__PURE__ */ new Date() });
+    wsServer?.completeScan(scan.id, result);
   } catch (error) {
-    console.error("Vulnerability scan failed:", error);
-    if (wsServer) {
-      wsServer.errorScan(scanId, `Scan failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    return {
-      vulnerabilities: [{
-        id: "scan-error",
-        name: "Scan Error",
-        severity: "Low",
-        description: `Unable to scan the target website: ${error instanceof Error ? error.message : String(error)}. This could be due to network issues, the website being down, or the website blocking automated scanning.`,
-        location: url,
-        impact: "No vulnerabilities could be detected due to scan failure. Manual testing may be required.",
-        category: "Information Disclosure"
-      }],
-      pagesScanned: 0,
-      crawlStats: {}
-    };
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`Scan of ${scan.url} failed: ${message}`);
+    await storage.updateScan(scan.id, { status: "failed", completedAt: /* @__PURE__ */ new Date() });
+    wsServer?.errorScan(scan.id, message);
   }
-}
-async function callOllama(prompt) {
-  if (prompt.includes("fix for this")) {
-    return `Here is a recommended fix for this vulnerability:
-
-1. **Input Validation**: Ensure all user inputs are strictly validated against a whitelist of allowed characters.
-2. **Output Encoding**: Encode all data before rendering it to the browser to prevent XSS.
-3. **Prepared Statements**: Use parameterized queries for all database interactions to prevent SQL Injection.
-4. **Security Headers**: Implement Content Security Policy (CSP) and other security headers.
-
-Example Code (Generic):
-\`\`\`javascript
-// Input Validation
-if (!/^[a-zA-Z0-9]+$/.test(input)) {
-  throw new Error("Invalid input");
-}
-
-// Output Encoding
-const safeOutput = escapeHtml(userInput);
-\`\`\`
-
-*Note: This is a generated recommendation. Please review carefully before applying to production.*`;
-  }
-  return "I am an AI security assistant. I can help you understand vulnerabilities and recommend best practices for securing your application. How can I assist you today?";
 }
 async function registerRoutes(app2) {
   app2.post("/api/scans", async (req, res) => {
     try {
       const validatedData = insertScanSchema.parse(req.body);
       const scan = await storage.createScan(validatedData);
-      setTimeout(async () => {
-        try {
-          await storage.updateScan(scan.id, { status: "scanning" });
-          const wsServer = global.wsServer;
-          const scanResult = await performVulnerabilityScan(scan.url, scan.id, wsServer);
-          await storage.updateScan(scan.id, {
-            status: "completed",
-            vulnerabilities: scanResult.vulnerabilities,
-            pagesScanned: scanResult.pagesScanned,
-            crawlStats: scanResult.crawlStats,
-            completedAt: /* @__PURE__ */ new Date()
-          });
-          if (wsServer) {
-            wsServer.completeScan(scan.id, {
-              pagesScanned: scanResult.pagesScanned,
-              vulnerabilities: scanResult.vulnerabilities,
-              formsFound: scanResult.formsFound || 0,
-              // Ensure these properties exist or are passed
-              endpointsTested: scanResult.endpointsTested || 0
-            });
-          }
-        } catch (error) {
-          console.error("Scan error:", error);
-          await storage.updateScan(scan.id, { status: "failed" });
-        }
-      }, 100);
+      void runScan(scan);
       res.json(scan);
     } catch (error) {
       res.status(400).json({ message: "Invalid scan data", error });
@@ -1130,9 +396,9 @@ async function registerRoutes(app2) {
     }
     res.json(scan);
   });
-  app2.get("/api/scans", async (req, res) => {
-    const scans2 = await storage.getScans();
-    res.json(scans2);
+  app2.get("/api/scans", async (_req, res) => {
+    const scans = await storage.getScans();
+    res.json(scans);
   });
   app2.get("/api/scans/:id/export", async (req, res) => {
     const { id } = req.params;
@@ -1167,7 +433,7 @@ async function registerRoutes(app2) {
         doc.text(`Status: ${scan.status}`);
         doc.text(`Pages Scanned: ${scan.pagesScanned || 0}`);
         doc.moveDown(2);
-        const vulnerabilities = Array.isArray(scan.vulnerabilities) ? scan.vulnerabilities : [];
+        const vulnerabilities = scan.vulnerabilities;
         const severityCounts = {
           Critical: vulnerabilities.filter((v) => v.severity === "Critical").length,
           High: vulnerabilities.filter((v) => v.severity === "High").length,
@@ -1210,8 +476,9 @@ async function registerRoutes(app2) {
             doc.moveDown(1.5);
           });
         } else {
-          doc.fontSize(10).fillColor("#16a34a").text("No vulnerabilities detected. The target appears to be secure.");
+          doc.fontSize(10).fillColor("#16a34a").text("No vulnerabilities detected. This does not prove the target is secure.");
         }
+        doc.page.margins.bottom = 0;
         doc.fontSize(8).fillColor("#999999").text(
           `Report generated on ${(/* @__PURE__ */ new Date()).toLocaleString()}`,
           50,
@@ -1233,7 +500,7 @@ async function registerRoutes(app2) {
           { header: "Description", key: "description", width: 50 },
           { header: "Impact", key: "impact", width: 40 }
         ];
-        const vulnerabilities = Array.isArray(scan.vulnerabilities) ? scan.vulnerabilities : [];
+        const vulnerabilities = scan.vulnerabilities;
         vulnerabilities.forEach((vuln) => {
           worksheet.addRow(vuln);
         });
@@ -1249,26 +516,12 @@ async function registerRoutes(app2) {
       res.status(500).json({ message: "Export failed" });
     }
   });
-  app2.post("/api/chat", async (req, res) => {
-    try {
-      const validatedData = insertChatMessageSchema.parse(req.body);
-      const chatMessage = await storage.createChatMessage(validatedData);
-      const securityPrompt = `You are a cybersecurity expert. Answer the following security question with practical, actionable advice: ${validatedData.message}`;
-      const response = await callOllama(securityPrompt);
-      const updatedMessage = await storage.updateChatMessage(chatMessage.id, { response });
-      res.json(updatedMessage);
-    } catch (error) {
-      res.status(400).json({ message: "Invalid chat message", error });
-    }
-  });
-  app2.post("/api/vulnerabilities/:id/fix", async (req, res) => {
+  app2.post("/api/vulnerabilities/:id/fix", (req, res) => {
     const { vulnerability } = req.body;
     if (!vulnerability) {
       return res.status(400).json({ message: "Vulnerability data required" });
     }
-    const fixPrompt = `Generate a detailed fix for this ${vulnerability.category} vulnerability: ${vulnerability.description}. Provide specific code examples and best practices.`;
-    const fix = await callOllama(fixPrompt);
-    res.json({ fix });
+    res.json({ fix: remediationFor(vulnerability.category) });
   });
   const httpServer = createServer(app2);
   return httpServer;
@@ -1277,27 +530,17 @@ async function registerRoutes(app2) {
 // websocket-server.ts
 import { Server as SocketIOServer } from "socket.io";
 var WebSocketServer = class {
+  io;
+  scanProgress = /* @__PURE__ */ new Map();
   constructor(server) {
-    this.scanProgress = /* @__PURE__ */ new Map();
-    this.workerPool = null;
     this.io = new SocketIOServer(server, {
       cors: {
-        origin: [
-          "https://www.wikiscan.dev",
-          "https://wikiscan.dev",
-          "https://wiki-client-i978dzgi8-23051977-8870s-projects.vercel.app",
-          "http://localhost:5173",
-          "http://localhost:3000"
-        ],
+        origin: ALLOWED_ORIGINS,
         methods: ["GET", "POST"],
         credentials: true
       }
     });
     this.setupEventHandlers();
-  }
-  setWorkerPool(workerPool) {
-    this.workerPool = workerPool;
-    this.setupWorkerPoolListeners();
   }
   setupEventHandlers() {
     this.io.on("connection", (socket) => {
@@ -1319,31 +562,18 @@ var WebSocketServer = class {
       });
     });
   }
-  setupWorkerPoolListeners() {
-    if (!this.workerPool) return;
-    this.workerPool.on("result", (result) => {
-    });
-    this.workerPool.on("error", (error) => {
-      console.error("Worker pool error:", error);
-      this.io.emit("scan-error", {
-        message: "Worker pool encountered an error",
-        details: error
-      });
-    });
-  }
-  startScan(scanId, targetUrl, totalPages) {
-    const startTime = Date.now();
+  startScan(scanId) {
     const initialProgress = {
       scanId,
       status: "crawling",
       progress: 0,
       pagesScanned: 0,
-      totalPages,
+      totalPages: 0,
       vulnerabilitiesFound: 0,
       formsFound: 0,
       endpointsTested: 0,
-      estimatedTimeRemaining: this.calculateEstimatedTime(0, totalPages, startTime),
-      startTime,
+      estimatedTimeRemaining: 0,
+      startTime: Date.now(),
       currentStage: "Crawling website..."
     };
     this.scanProgress.set(scanId, initialProgress);
@@ -1356,37 +586,33 @@ var WebSocketServer = class {
     progress.totalPages = Math.max(progress.totalPages, pagesFound);
     progress.progress = Math.round(pagesFound / Math.max(progress.totalPages, 1) * 30);
     progress.currentStage = `Found ${pagesFound} pages to scan...`;
-    progress.estimatedTimeRemaining = this.calculateEstimatedTime(progress.progress, progress.totalPages, progress.startTime);
+    progress.estimatedTimeRemaining = this.calculateEstimatedTime(progress.progress, progress.startTime);
     this.scanProgress.set(scanId, progress);
     this.broadcastProgress(scanId, progress);
   }
-  updateScanningProgress(scanId, pagesScanned, vulnerabilitiesFound, formsFound, endpointsTested, vulnerabilities) {
+  updateScanningProgress(scanId, pagesScanned, vulnerabilitiesFound, formsFound, endpointsTested) {
     const progress = this.scanProgress.get(scanId);
     if (!progress) return;
     progress.pagesScanned = pagesScanned;
     progress.vulnerabilitiesFound = vulnerabilitiesFound;
     progress.formsFound = formsFound;
-    progress.formsFound = formsFound;
     progress.endpointsTested = endpointsTested;
-    if (vulnerabilities) {
-      progress.vulnerabilities = vulnerabilities;
-    }
     const scanningProgress = pagesScanned / Math.max(progress.totalPages, 1) * 70;
     progress.progress = Math.round(30 + scanningProgress);
     progress.currentStage = `Scanning page ${pagesScanned} of ${progress.totalPages}...`;
-    progress.estimatedTimeRemaining = this.calculateEstimatedTime(progress.progress, progress.totalPages, progress.startTime);
-    progress.status = pagesScanned >= progress.totalPages ? "completed" : "scanning";
+    progress.estimatedTimeRemaining = this.calculateEstimatedTime(progress.progress, progress.startTime);
+    progress.status = "scanning";
     this.scanProgress.set(scanId, progress);
     this.broadcastProgress(scanId, progress);
   }
-  completeScan(scanId, finalStats) {
+  completeScan(scanId, result) {
     const progress = this.scanProgress.get(scanId);
     if (!progress) return;
-    progress.pagesScanned = finalStats.pagesScanned || progress.pagesScanned;
-    progress.vulnerabilitiesFound = finalStats.vulnerabilities?.length || 0;
-    progress.formsFound = finalStats.formsFound || 0;
-    progress.endpointsTested = finalStats.endpointsTested || 0;
-    progress.vulnerabilities = finalStats.vulnerabilities || [];
+    progress.pagesScanned = result.pagesScanned;
+    progress.vulnerabilitiesFound = result.vulnerabilities.length;
+    progress.formsFound = result.formsFound;
+    progress.endpointsTested = result.endpointsTested;
+    progress.vulnerabilities = result.vulnerabilities;
     progress.progress = 100;
     progress.estimatedTimeRemaining = 0;
     progress.status = "completed";
@@ -1407,7 +633,7 @@ var WebSocketServer = class {
       scanId
     });
   }
-  calculateEstimatedTime(currentProgress, totalPages, startTime) {
+  calculateEstimatedTime(currentProgress, startTime) {
     if (currentProgress <= 0) return 0;
     const elapsed = Date.now() - startTime;
     const progressPerMs = currentProgress / elapsed;
@@ -1417,51 +643,14 @@ var WebSocketServer = class {
   broadcastProgress(scanId, progress) {
     this.io.to(`scan-${scanId}`).emit("scan-progress", progress);
   }
-  getScanProgress(scanId) {
-    return this.scanProgress.get(scanId);
-  }
-  cleanup(scanId) {
-    this.scanProgress.delete(scanId);
-  }
 };
 
 // index.ts
 import path2 from "path";
 import { fileURLToPath as fileURLToPath2 } from "url";
-var __dirname2 = path2.dirname(fileURLToPath2(import.meta.url));
-var allowedOrigins = [
-  "https://www.wikiscan.dev",
-  "https://wikiscan.dev",
-  "https://wiki-client-i978dzgi8-23051977-8870s-projects.vercel.app",
-  "http://localhost:5173",
-  "https://wiki-scanner-07c94b203146.herokuapp.com"
-];
+var __dirname = path2.dirname(fileURLToPath2(import.meta.url));
 var app = express();
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      if (!origin || allowedOrigins.includes(origin)) {
-        callback(null, true);
-      } else {
-        callback(new Error("Not allowed by CORS"));
-      }
-    },
-    credentials: true,
-    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization"]
-  })
-);
-app.options("*", cors());
-app.use((req, res, next) => {
-  const origin = req.headers.origin;
-  if (origin && allowedOrigins.includes(origin)) {
-    res.header("Access-Control-Allow-Origin", origin);
-  }
-  res.header("Access-Control-Allow-Credentials", "true");
-  res.header("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS");
-  res.header("Access-Control-Allow-Headers", "Content-Type, Authorization");
-  next();
-});
+app.use(cors({ origin: ALLOWED_ORIGINS, credentials: true }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
 (async () => {
@@ -1473,7 +662,7 @@ app.use(express.urlencoded({ extended: false }));
     res.status(status).json({ message: err.message || "Internal Server Error" });
   });
   if (process.env.NODE_ENV === "production") {
-    const distPath = path2.resolve(__dirname2, "../../client/dist");
+    const distPath = path2.resolve(__dirname, "../../client/dist");
     app.use(express.static(distPath, { maxAge: "1h", index: false }));
     app.get("*", (_req, res) => {
       res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");

@@ -1,104 +1,153 @@
+<div align="center">
+
+<img src="client/public/logo.svg" alt="WIKI" height="72">
+
 # WIKI Security Scanner
 
-A powerful, modern web vulnerability scanner designed for security professionals and developers. WIKI Security Scanner performs comprehensive security assessments, identifying vulnerabilities like SQL Injection, XSS, CSRF, and more.
+**Enter a URL. WIKI crawls the site, tests its forms and parameters, and explains how to fix what it finds.**
 
-![WIKI Security Scanner](client/public/logo.svg)
+[![Live demo](https://img.shields.io/badge/live_demo-wikiscan.dev-4ade80?style=flat-square)](https://www.wikiscan.dev)
+[![Node](https://img.shields.io/badge/node-%E2%89%A5_20-4ade80?style=flat-square&logo=nodedotjs&logoColor=white)](package.json)
+[![TypeScript](https://img.shields.io/badge/TypeScript-3178c6?style=flat-square&logo=typescript&logoColor=white)](server)
+[![React](https://img.shields.io/badge/React_18-20232a?style=flat-square&logo=react)](client)
+[![License](https://img.shields.io/badge/license-MITNC--1.0-8b949e?style=flat-square)](LICENSE)
 
+[Quickstart](#quickstart) · [What it checks](#what-it-checks) · [Architecture](#architecture) · [Limits](#limits)
 
-## 🎥 Demo
+<img src="assets/results.webp" alt="Scan results: one critical, one high, one medium and one low finding, with a severity chart" width="820">
 
-### Vulnerability Scanning
-![Scan Demo](assets/scan-demo.webp)
+</div>
 
-### About Page & Animations
-![About Page Demo](assets/about-demo.webp)
+> [!WARNING]
+> WIKI sends real test payloads and submits forms. Only scan sites you own or have written permission to test.
 
-## 🚀 Features
+## Highlights
 
--   **Comprehensive Scanning**: Detects a wide range of vulnerabilities including:
-    -   SQL Injection (SQLi)
-    -   Cross-Site Scripting (XSS) - Reflected & DOM-based
-    -   Cross-Site Request Forgery (CSRF)
-    -   Information Disclosure
-    -   Security Misconfigurations
--   **Real-time Progress**: Live updates via WebSockets showing pages scanned, forms found, and vulnerabilities detected.
--   **Interactive Reports**: Detailed vulnerability reports with severity levels, descriptions, and remediation advice.
--   **Export Options**: Export scan results to JSON, Excel, and PDF formats.
--   **Modern UI**: A sleek, dark-themed interface built with React and Tailwind CSS.
--   **Worker-based Architecture**: Efficient scanning using Node.js worker threads for parallel processing.
+- **Live progress.** Pages, forms and findings stream to the browser over Socket.IO while the scan runs.
+- **Parallel by design.** Five worker threads test pages at the same time. A crashed worker is replaced and the scan carries on.
+- **Stays in scope.** Links, redirects and form targets outside the domain you entered are never requested.
+- **Non-destructive payloads.** SQL probes only break syntax to trigger an error. There is no `DROP` and no `OR 1=1`.
+- **Useful output.** Every finding has a severity, a location and a fix with example code. Export as PDF, Excel or JSON.
 
-## 🛠️ Tech Stack
+## Quickstart
 
--   **Frontend**: React, TypeScript, Tailwind CSS, Framer Motion, Wouter (Routing), TanStack Query.
--   **Backend**: Node.js, Express, WebSocket (ws/socket.io), Worker Threads.
--   **Database**: PostgreSQL (via Drizzle ORM).
--   **Scanning Engine**: Custom crawler and vulnerability detection logic (Cheerio, Axios).
+You need Node.js 20 or newer. There is no database, API key or GPU to set up.
 
-## 📋 Prerequisites
-
-Before running the project, ensure you have the following installed:
-
--   **Node.js** (v18 or higher)
--   **npm** (v9 or higher)
--   **PostgreSQL** database
-
-## 🚀 Getting Started
-
-1.  **Clone the repository**
-    ```bash
-    git clone https://github.com/yourusername/wiki-security-scanner.git
-    cd wiki-security-scanner
-    ```
-
-2.  **Install dependencies**
-    ```bash
-    npm install
-    ```
-
-3.  **Configure Environment**
-    Create a `.env` file in the root directory and add your database credentials:
-    ```env
-    DATABASE_URL=postgresql://username:password@localhost:5432/secure_scan
-    ```
-
-4.  **Initialize Database**
-    Push the schema to your database:
-    ```bash
-    npm run db:push
-    ```
-
-5.  **Start the Development Server**
-    ```bash
-    npm run dev
-    ```
-    The application will be available at `http://localhost:5000`.
-
-## 📂 Project Structure
-
-```
-├── client/                 # Frontend React application
-│   ├── src/
-│   │   ├── components/     # Reusable UI components
-│   │   ├── pages/          # Application pages (Home, Results, About)
-│   │   └── lib/            # Utilities and API clients
-│   └── index.html          # Entry HTML file
-├── server/                 # Backend Node.js application
-│   ├── routes.ts           # API routes definition
-│   ├── scan-worker.cjs     # Worker thread for vulnerability scanning
-│   ├── vulnerability-scanner.ts # Main scanner logic
-│   └── websocket-server.ts # Real-time communication
-├── shared/                 # Shared types and schemas (Drizzle/Zod)
-└── package.json            # Project dependencies and scripts
+```bash
+git clone https://github.com/Anyashprasad/WIKI.git
+cd WIKI
+npm install
+npm run dev
 ```
 
-## 🤝 Contributing
+Open <http://localhost:5173>.
 
-Contributions are welcome! Please feel free to submit a Pull Request.
+**Try it safely.** The repo includes a small, deliberately vulnerable site. Start it in a second terminal, then scan `http://localhost:8088`:
 
-## 📄 License
+```bash
+npm run demo:target
+```
 
-This project is licensed under the MIT License - see the LICENSE file for details.
+<details>
+<summary><b>Docker</b></summary>
 
----
+```bash
+docker build -t wiki-scanner .
+docker run --rm -p 5000:5000 wiki-scanner
+```
 
-**Developed by Anyash Prasad**
+Open <http://localhost:5000>. The image runs in production mode, so it refuses private and loopback targets.
+
+</details>
+
+<details>
+<summary><b>Configuration and scripts</b></summary>
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `5000` | API port |
+| `VITE_API_URL` | `http://localhost:5000` in dev, same origin in production | API address used by the client |
+| `NODE_ENV` | unset | `production` serves the built client and blocks private targets |
+| `ALLOW_PRIVATE_TARGETS` | unset | `true` allows private targets in production |
+
+If port 5000 is taken (AirPlay uses it on macOS): `PORT=5001 VITE_API_URL=http://localhost:5001 npm run dev`
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Starts the client and the API |
+| `npm test` | Runs the test suite |
+| `npm run typecheck` | Type-checks the client and the server |
+| `npm run build:all` | Builds both into `client/dist` and `server/dist` |
+
+</details>
+
+## What it checks
+
+| Finding | Severity | How it is detected |
+| --- | --- | --- |
+| SQL injection | Critical | A form field or URL parameter triggers a database error that the normal page does not show |
+| Reflected XSS | High | An HTML payload comes back without encoding |
+| Potential DOM XSS | High | An inline script uses `innerHTML` or `document.write` |
+| CSRF | Medium | A POST form with an email or password field has no token |
+| Database error disclosure | Medium | The page shows a database error message |
+| Server header disclosure | Low | The response has a `Server` header |
+
+<table>
+<tr>
+<td width="50%"><img src="assets/home.webp" alt="Home page with the URL field"></td>
+<td width="50%"><img src="assets/fix.webp" alt="Fix page for a SQL injection finding"></td>
+</tr>
+</table>
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["React client"] -->|"POST /api/scans"| API["Express API"]
+    API --> Crawler["Crawler<br/>breadth-first, in scope"]
+    Crawler -->|"up to 15 pages"| Pool["Worker pool<br/>5 threads"]
+    Pool --> Target(["Target site"])
+    Crawler --> Target
+    Pool -->|"merge, dedupe, sort"| Store[("In-memory store")]
+    Pool -.->|"Socket.IO progress"| UI
+    Store -->|"PDF, Excel, JSON"| UI
+```
+
+| Path | Role |
+| --- | --- |
+| [`server/web-crawler.ts`](server/web-crawler.ts) | Finds pages up to two links deep; skips logout and delete links |
+| [`server/worker-pool.ts`](server/worker-pool.ts) | Hands pages to workers, at most one new page every two seconds |
+| [`server/scan-worker.js`](server/scan-worker.js) | The checks |
+| [`server/target-policy.js`](server/target-policy.js) | Scope rules and the SSRF guard for public deployments |
+| [`server/remediation.ts`](server/remediation.ts) | Fix advice for each category |
+| [`client/src/pages`](client/src/pages) | Home, live results, fix details |
+
+**Stack:** React 18, Vite, Tailwind CSS, TanStack Query, Chart.js · Node.js, Express, Socket.IO, worker threads, Cheerio
+
+## Measured results
+
+These come from the bundled demo site, which has one planted issue at each severity level. They show that the checks work, not how the scanner performs on real sites.
+
+| | |
+| --- | --- |
+| Planted issues found | 4 of 4 |
+| False positives | 0, including a page written to provoke them |
+| Pages and test requests | 5 pages, 34 requests |
+| Scan time | about 8 seconds, almost all of it the deliberate delay between pages |
+| Test suite | 22 tests in about 3 seconds, no network access needed |
+
+## Limits
+
+- **No findings does not mean secure.** WIKI does not detect blind SQL injection, stored XSS, broken access control or business logic flaws.
+- **No JavaScript rendering and no login.** Pages that only exist in the browser or behind authentication are not tested.
+- **Findings are leads.** Confirm them by hand, "Potential DOM XSS" in particular.
+- **Scans live in memory.** A restart clears them, and anyone who can reach the API can list them.
+
+## License
+
+[MITNC-1.0](LICENSE): MIT terms with an added exclusion clause. Read it before you reuse the code.
+
+<div align="center">
+<br>
+Built by <a href="https://github.com/Anyashprasad">Anyash Prasad</a> · <a href="https://www.linkedin.com/in/anyash-prasad-03699a284/">LinkedIn</a>
+</div>
